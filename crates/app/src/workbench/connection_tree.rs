@@ -856,6 +856,7 @@ impl Workbench {
                     let busy = workbench.conn_by_id(id).is_none_or(|conn| conn.busy);
                     let view = view.clone();
                     let transfer_view = view.clone();
+                    let dup_view = view.clone();
                     let menu = menu.item(
                         PopupMenuItem::new("Data Transfer…")
                             .icon(Icon::new(IconName::ArrowLeftRight))
@@ -864,6 +865,15 @@ impl Workbench {
                                 transfer_view.update(cx, |this, cx| {
                                     this.activate_conn(id, cx);
                                     this.open_data_transfer(None, window, cx);
+                                });
+                            }),
+                    );
+                    let menu = menu.item(
+                        PopupMenuItem::new("Duplicate")
+                            .icon(Icon::new(IconName::Copy))
+                            .on_click(move |_, window, cx| {
+                                dup_view.update(cx, |this, cx| {
+                                    this.duplicate_profile(ix, window, cx)
                                 });
                             }),
                     );
@@ -886,6 +896,7 @@ impl Workbench {
                 let connect_view = view.clone();
                 let edit_view = view.clone();
                 let remove_view = view.clone();
+                let dup_view = view.clone();
                 // Not connected: shown but disabled, so the entry is always
                 // discoverable; it needs an open connection as its source.
                 menu.item(
@@ -909,6 +920,13 @@ impl Workbench {
                                     this.edit_profile(ix, window, cx);
                                 }
                             });
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Duplicate")
+                        .icon(Icon::new(IconName::Copy))
+                        .on_click(move |_, window, cx| {
+                            dup_view.update(cx, |this, cx| this.duplicate_profile(ix, window, cx));
                         }),
                 )
                 .item(
