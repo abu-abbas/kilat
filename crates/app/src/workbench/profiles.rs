@@ -595,6 +595,68 @@ impl Workbench {
         true
     }
 
+    /// Copy a saved profile as "<name> copy" and open it in the edit
+    /// dialog. Never connects. A saved password is copied to the new
+    /// profile's own keychain entry on a background task and never logged.
+    pub(super) fn duplicate_profile(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(source) = self.profiles.get(ix).cloned() else {
+            return;
+        };
+        let mut copy = source.clone();
+        copy.id = store::new_profile_id();
+        copy.name = unique_copy_name(&source.name, &self.profiles);
+        self.profiles.push(copy.clone());
+        self.persist_profiles();
+        if source.save_password {
+            let from = source.id.clone();
+            let to = copy.id.clone();
+            let target = to.clone();
+            let task = cx.background_executor().spawn(async move {
+                use ora_core::credentials::CredentialStore as _;
+                let store = crate::keychain::store();
+                match store.get(&from)? {
+                    Some(pw) => store.set(&target, &pw).map(|()| true),
+                    None => Ok(false),
+                }
+            });
+            cx.spawn(async move |view, cx| {
+                let result = task.await;
+                let _ = view.update(cx, |this, cx| {
+                    if matches!(result, Ok(true)) {
+                        return;
+                    }
+                    // No password to copy (or the keychain refused): the
+                    // copy asks for it instead of failing on a missing entry.
+                    if let Some(ix) = this.profiles.iter().position(|p| p.id == to) {
+                        this.profiles[ix].save_password = false;
+                        this.persist_profiles();
+                    }
+                    if this.connection_form.show_connection_form {
+                        this.connection_form.save_password = false;
+                    }
+                    if let Err(err) = result {
+                        this.push_message(format!(
+                            "The password was not copied to the duplicate: {err}"
+                        ));
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        let new_ix = self.profiles.len() - 1;
+        self.edit_profile(new_ix, window, cx);
+        self.push_message(format!(
+            "Duplicated connection '{}' as '{}'. Not connected.",
+            source.name, copy.name
+        ));
+    }
+
     pub(super) fn remove_profile(&mut self, ix: usize, cx: &mut Context<Self>) {
         if ix >= self.profiles.len() || self.find_open_conn(Some(ix), false).is_some() {
             return;
@@ -697,5 +759,46 @@ impl Workbench {
                 cx.notify();
             });
         }).detach();
+    }
+}
+
+/// "<name> copy", then "<name> copy 2", ... the first not already used.
+pub(super) fn unique_copy_name(name: &str, profiles: &[SavedProfile]) -> String {
+    let taken = |candidate: &str| profiles.iter().any(|p| p.name == candidate);
+    let first = format!("{name} copy");
+    if !taken(&first) {
+        return first;
+    }
+    (2..)
+        .map(|n| format!("{first} {n}"))
+        .find(|c| !taken(c))
+        .unwrap_or(first)
+}
+
+#[cfg(test)]
+mod duplicate_tests {
+    use super::*;
+
+    fn named(name: &str) -> SavedProfile {
+        SavedProfile {
+            id: name.into(),
+            name: name.into(),
+            kind: DbKind::default(),
+            username: String::new(),
+            connect_string: String::new(),
+            folder: String::new(),
+            access: ConnectionAccess::default(),
+            save_password: false,
+        }
+    }
+
+    #[test]
+    fn copy_names_are_unique() {
+        let mut list = vec![named("Dev")];
+        assert_eq!(unique_copy_name("Dev", &list), "Dev copy");
+        list.push(named("Dev copy"));
+        assert_eq!(unique_copy_name("Dev", &list), "Dev copy 2");
+        list.push(named("Dev copy 2"));
+        assert_eq!(unique_copy_name("Dev", &list), "Dev copy 3");
     }
 }
