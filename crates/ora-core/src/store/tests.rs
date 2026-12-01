@@ -995,7 +995,26 @@ fn the_sync_file_is_sealed_and_a_plain_one_is_upgraded() {
     fs::create_dir_all(old.join("versions")).unwrap();
     fs::write(old.join("versions").join("kilat-sync-1.json"), "plain").unwrap();
     enable_sync(&c, &old, "C");
-    sync_plain(&c, &BTreeMap::new()).unwrap();
+    // Routine sync refuses the unsealed file and changes nothing.
+    let before = fs::read_to_string(old.join(SYNC_FILE)).unwrap();
+    assert_eq!(
+        sync_plain(&c, &BTreeMap::new()).unwrap_err(),
+        LEGACY_SYNC_FILE
+    );
+    assert_eq!(fs::read_to_string(old.join(SYNC_FILE)).unwrap(), before);
+    assert!(old.join("versions").exists());
+    assert!(load_profiles_in(&c).is_empty());
+    // Only the explicit conversion reads and seals it.
+    let store = crate::credentials::MemoryCredentialStore::default();
+    sync_migrating_legacy(
+        &c,
+        &BTreeMap::new(),
+        &SyncSecrets {
+            store: &store,
+            passphrase: PASS,
+        },
+    )
+    .unwrap();
     let raw = fs::read_to_string(old.join(SYNC_FILE)).unwrap();
     assert!(!raw.contains("legacy-item") && raw.contains("payload"));
     assert!(!old.join("versions").exists());
@@ -1029,4 +1048,45 @@ fn a_sealed_export_needs_the_passphrase_to_import() {
     assert!(load_profiles_in(&b).is_empty());
     import_kilat_file(&b, &file, SyncCategories::default(), &none, Some(PASS)).unwrap();
     assert_eq!(load_profiles_in(&b).len(), 1);
+}
+
+#[test]
+fn imported_profiles_drop_the_sql_server_tls_exceptions() {
+    for (trust, legacy) in [(true, false), (false, true), (true, true)] {
+        let original = SavedProfile {
+            id: "p1".into(),
+            name: "mssql".into(),
+            kind: DbKind::Oracle,
+            username: "sa".into(),
+            connect_string: "host:1433/db".into(),
+            folder: String::new(),
+            access: ConnectionAccess {
+                trust_server_certificate: trust,
+                allow_legacy_tls: legacy,
+                ..Default::default()
+            },
+            save_password: false,
+        };
+        let portable = export_connection_profiles(std::slice::from_ref(&original));
+        assert!(portable.contains("trust_server_certificate"));
+        let imported = &import_connection_profiles(&portable).unwrap()[0];
+        assert!(!imported.access.trust_server_certificate);
+        assert!(!imported.access.allow_legacy_tls);
+    }
+}
+
+#[test]
+fn multibyte_first_line_is_an_import_error_not_a_panic() {
+    for text in [
+        "[LOG\u{e9}N1]\nUser=a",
+        "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}",
+        "[LOG",
+        "\u{1f600}x",
+    ] {
+        assert!(!looks_like_toad_logins(text));
+        assert!(import_connection_profiles(text).is_err());
+    }
+    // 5 ASCII bytes then a 2-byte char straddling byte 6.
+    assert!(!looks_like_toad_logins("[LOGI\u{e9}"));
+    assert!(looks_like_toad_logins("[login1]\nUser=a"));
 }

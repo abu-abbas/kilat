@@ -1,5 +1,11 @@
 # MailHog extension release notes
 
+## 1.0.4 · unreleased
+
+Minimum Kilat version `0.1.60`.
+
+- A MailHog server started by Kilat now listens on this computer only. The web page, the API and SMTP (port 1025) are bound to `127.0.0.1`, so other machines on the network can no longer read your development email. A server command you typed yourself is not changed.
+
 ## [1.0.3](https://github.com/abu-abbas/kilat/releases/tag/ext-mailhog-1.0.3) · 2026-11-25
 
 Minimum Kilat version `0.1.60`.

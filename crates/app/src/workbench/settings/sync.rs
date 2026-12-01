@@ -48,6 +48,9 @@ pub(super) struct SyncUi {
     drive_login: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Seal the next `.kilat` export with the sync passphrase.
     export_encrypt: bool,
+    /// One-shot: the next sync may convert an unsealed sync file written by
+    /// an older Kilat. Set only by the "Convert" button.
+    migrate_legacy: bool,
 }
 
 /// Where sync goes once the passphrase is set.
@@ -93,6 +96,7 @@ impl SyncUi {
             pass_form: None,
             drive_login: None,
             export_encrypt: true,
+            migrate_legacy: false,
         }
     }
 }
@@ -352,6 +356,7 @@ impl Workbench {
         let import = sync.import_file.clone();
         let cats = sync.config.categories;
         let drive = sync.config.target == "drive" && import.is_none();
+        let migrate_legacy = std::mem::take(&mut sync.migrate_legacy);
         let task = cx.background_executor().spawn(async move {
             let dir = store::config_dir();
             let keychain = crate::keychain::store();
@@ -368,14 +373,15 @@ impl Workbench {
             if drive {
                 crate::gdrive::pull(&crate::gdrive::cache_dir(), keychain)?;
             }
-            let result = store::sync_with(
-                &dir,
-                &choices,
-                &SyncSecrets {
-                    store: keychain,
-                    passphrase: passphrase.expose_secret(),
-                },
-            );
+            let secrets = SyncSecrets {
+                store: keychain,
+                passphrase: passphrase.expose_secret(),
+            };
+            let result = if migrate_legacy {
+                store::sync_migrating_legacy(&dir, &choices, &secrets)
+            } else {
+                store::sync_with(&dir, &choices, &secrets)
+            };
             if drive && matches!(result, Ok(SyncOutcome::Synced { .. })) {
                 crate::gdrive::push(&crate::gdrive::cache_dir(), keychain)?;
             }
@@ -667,6 +673,27 @@ impl Workbench {
         }
         if !sync.conflicts.is_empty() {
             page = page.child(self.render_sync_conflicts(theme, cx));
+        }
+
+        if enabled && matches!(&sync.status, SyncStatus::Failed(e) if e == store::LEGACY_SYNC_FILE)
+        {
+            page = page.child(setting_group(
+                theme,
+                [setting_row_owned(
+                    "Convert the sync file".into(),
+                    "Only do this if you trust whoever can write to this folder or Drive. The file is read once and replaced by an encrypted one.".into(),
+                    Button::new("sync-convert-legacy")
+                        .small()
+                        .primary()
+                        .label("Convert to encrypted…")
+                        .disabled(running)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.settings.sync.migrate_legacy = true;
+                            this.run_sync(false, cx);
+                        })),
+                    theme,
+                )],
+            ));
         }
 
         if sync.pass_form.is_some() {

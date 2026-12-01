@@ -26,7 +26,8 @@ pub fn export_connection_profiles(profiles: &[SavedProfile]) -> String {
 
 /// Read the portable format or its older bare connection list. A
 /// transferred profile never points to another machine's keychain and
-/// must explicitly be opted into SYSDBA after import.
+/// must explicitly be opted into SYSDBA, and into the SQL Server TLS
+/// exceptions (trusting the certificate, legacy TLS), after import.
 pub fn import_connection_profiles(text: &str) -> Result<Vec<SavedProfile>, String> {
     if looks_like_toad_logins(text) {
         return import_toad_logins(text);
@@ -63,6 +64,11 @@ pub fn import_connection_profiles(text: &str) -> Result<Vec<SavedProfile>, Strin
             profile.id = new_profile_id();
             profile.save_password = false;
             profile.access.sysdba = false;
+            // A shared file must not weaken TLS on the recipient's machine:
+            // certificate verification and modern TLS apply until the
+            // user turns these exceptions on locally.
+            profile.access.trust_server_certificate = false;
+            profile.access.allow_legacy_tls = false;
             Ok(profile)
         })
         .collect()
@@ -101,7 +107,11 @@ pub fn looks_like_toad_logins(text: &str) -> bool {
     text.lines()
         .map(str::trim)
         .find(|l| !l.is_empty())
-        .is_some_and(|l| l.len() > 6 && l[..6].eq_ignore_ascii_case("[LOGIN"))
+        .is_some_and(|l| {
+            // `get` is None when byte 6 falls inside a multibyte character,
+            // which cannot be "[LOGIN" anyway.
+            l.len() > 6 && l.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("[LOGIN"))
+        })
 }
 
 /// Read the logins of a Toad for Oracle export. Toad does not write the

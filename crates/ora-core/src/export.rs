@@ -197,20 +197,54 @@ pub fn write_csv<W: std::io::Write>(
     Ok(())
 }
 
+/// Create a new, uniquely named file next to `path`, failing if the name
+/// exists (`create_new`, so a planted file or symlink is never followed or
+/// overwritten). Returns the file and its path.
+fn create_sibling_temp(
+    path: &std::path::Path,
+) -> std::io::Result<(std::fs::File, std::path::PathBuf)> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let dir = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => std::path::Path::new("."),
+    };
+    let stem = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "export".into());
+    let mut last = None;
+    for _ in 0..32 {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = dir.join(format!(".{stem}.{}-{nanos:x}-{n}.part", std::process::id()));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        match opts.open(&candidate) {
+            Ok(file) => return Ok((file, candidate)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| std::io::Error::other("no free temporary name")))
+}
+
 /// Write an export to `path` without ever leaving a half-written file
-/// there: the bytes go to a sibling `<name>.part` file that replaces `path`
-/// only when `fill` succeeds; on cancel or error it is removed.
+/// there: the bytes go to a uniquely named, exclusively created temporary
+/// file in the same folder that replaces `path` only when `fill` succeeds;
+/// on cancel or error it is removed. Another file is never overwritten as
+/// a temporary.
 pub fn write_file_atomically<F>(path: &std::path::Path, fill: F) -> Result<(), ExportError>
 where
     F: FnOnce(&mut std::io::BufWriter<std::fs::File>) -> Result<(), ExportError>,
 {
     use std::io::Write;
-    let mut part = path.as_os_str().to_owned();
-    part.push(".part");
-    let part = std::path::PathBuf::from(part);
     let failed =
         |e: std::io::Error| ExportError::Failed(format!("Failed to write {}: {e}", path.display()));
-    let file = std::fs::File::create(&part).map_err(failed)?;
+    let (file, part) = create_sibling_temp(path).map_err(failed)?;
     let mut writer = std::io::BufWriter::new(file);
     let outcome = fill(&mut writer).and_then(|()| writer.flush().map_err(failed));
     drop(writer);
@@ -497,6 +531,68 @@ mod tests {
         dir
     }
 
+    fn files_in(dir: &std::path::Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn export_never_touches_unrelated_files_and_survives_concurrency() {
+        let dir = scratch("exclusive");
+        // Files at the old predictable temp names must keep their content.
+        std::fs::write(dir.join("out.csv.part"), "precious").unwrap();
+        std::fs::write(dir.join("other.csv"), "other").unwrap();
+        let result = one_column("N", (0..50).map(Value::Integer).collect());
+        let handles: Vec<_> = (0..8)
+            .map(|i| {
+                let (dir, result) = (dir.clone(), result.clone());
+                std::thread::spawn(move || {
+                    for _ in 0..5 {
+                        write_csv_file(
+                            &result,
+                            CsvMode::Raw,
+                            &dir.join(format!("c{i}.csv")),
+                            &mut |_| true,
+                        )
+                        .unwrap();
+                        write_csv_file(&result, CsvMode::Raw, &dir.join("shared.csv"), &mut |_| {
+                            true
+                        })
+                        .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(dir.join("out.csv.part")).unwrap(),
+            "precious"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("other.csv")).unwrap(),
+            "other"
+        );
+        let names = files_in(&dir);
+        assert!(names
+            .iter()
+            .all(|n| !n.ends_with(".part") || n == "out.csv.part"));
+        assert_eq!(names.len(), 8 + 3);
+        // Failure leaves nothing behind either.
+        let err = write_file_atomically(&dir.join("f.csv"), |_| {
+            Err(ExportError::Failed("boom".into()))
+        })
+        .unwrap_err();
+        assert_eq!(err, ExportError::Failed("boom".into()));
+        assert_eq!(files_in(&dir).len(), 8 + 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn file_export_is_atomic_and_cancel_leaves_nothing() {
         let dir = scratch("atomic");
@@ -507,7 +603,7 @@ mod tests {
         let err = write_csv_file(&result, CsvMode::Raw, &path, &mut |n| n < 1000).unwrap_err();
         assert_eq!(err, ExportError::Cancelled);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
-        assert!(!dir.join("out.csv.part").exists());
+        assert_eq!(files_in(&dir), ["out.csv"]);
         // Completed: the file is replaced.
         let mut last = 0;
         write_csv_file(&result, CsvMode::Raw, &path, &mut |n| {
@@ -518,7 +614,7 @@ mod tests {
         assert_eq!(last, 2500);
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.starts_with("N\r\n0\r\n1\r\n") && text.ends_with("2499\r\n"));
-        assert!(!dir.join("out.csv.part").exists());
+        assert_eq!(files_in(&dir), ["out.csv"]);
         // An unwritable target reports the path and leaves nothing behind.
         let bad = dir.join("missing-dir").join("x.csv");
         let err = write_csv_file(&result, CsvMode::Raw, &bad, &mut |_| true).unwrap_err();
