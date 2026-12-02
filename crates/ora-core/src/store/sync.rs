@@ -30,6 +30,10 @@ const FORMAT: &str = "kilat-sync";
 const VERSION: u64 = 2;
 const PAYLOAD_ID: &str = "kilat-sync-payload";
 /// Shown when a file is encrypted and no passphrase was given.
+/// Returned by routine sync when the sync file is an unsealed one from an
+/// older Kilat. Nothing is read from it or written: the user converts it
+/// explicitly with [`sync_migrating_legacy`].
+pub const LEGACY_SYNC_FILE: &str = "The sync file is not encrypted (written by an older Kilat), so it cannot be verified. Nothing was changed on this computer. If you trust this file, convert it to an encrypted one.";
 pub const ENCRYPTED_FILE: &str = "This file is encrypted. Enter the sync passphrase.";
 const KEEP_VERSIONS: usize = 20;
 
@@ -951,6 +955,26 @@ pub fn sync_with(
     choices: &BTreeMap<String, Choice>,
     secrets: &SyncSecrets,
 ) -> Result<SyncOutcome, String> {
+    sync_inner(dir, choices, secrets, false)
+}
+
+/// Like [`sync_with`], but also accepts an unsealed sync file from an older
+/// Kilat and replaces it with a sealed one. Only for an explicit user
+/// action: an unsealed file carries no proof of who wrote it.
+pub fn sync_migrating_legacy(
+    dir: &Path,
+    choices: &BTreeMap<String, Choice>,
+    secrets: &SyncSecrets,
+) -> Result<SyncOutcome, String> {
+    sync_inner(dir, choices, secrets, true)
+}
+
+fn sync_inner(
+    dir: &Path,
+    choices: &BTreeMap<String, Choice>,
+    secrets: &SyncSecrets,
+    allow_legacy: bool,
+) -> Result<SyncOutcome, String> {
     let mut config = load_sync_config_in(dir);
     if !config.enabled || config.folder.trim().is_empty() {
         return Err("Sync is not set up.".into());
@@ -969,6 +993,11 @@ pub fn sync_with(
     // The key comes from the file's own salt; a new file gets a new salt.
     let remote_crypto = raw.as_ref().and_then(|r| r.info.crypto.clone());
     let legacy = raw.as_ref().is_some_and(|r| r.payload.is_none());
+    if legacy && !allow_legacy {
+        // Before anything is merged or written: local profiles, sync state
+        // and backups stay as they are.
+        return Err(LEGACY_SYNC_FILE.into());
+    }
     let (key, header) = match &remote_crypto {
         Some(h) => (key_for_header(secrets.passphrase, h)?, h.clone()),
         None => {

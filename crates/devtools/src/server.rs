@@ -184,10 +184,12 @@ fn file_name(tool_name: &str) -> String {
 pub fn default_command(redis: bool, port: u16) -> String {
     if redis {
         format!("redis-server --port {port}")
-    } else if port == 8025 {
-        "MailHog".into()
     } else {
-        format!("MailHog -ui-bind-addr 127.0.0.1:{port} -api-bind-addr 127.0.0.1:{port}")
+        // MailHog's own defaults listen on every interface. Bind all three
+        // listeners (web UI, API, SMTP) to loopback, for any web port.
+        format!(
+            "MailHog -ui-bind-addr 127.0.0.1:{port} -api-bind-addr 127.0.0.1:{port} -smtp-bind-addr 127.0.0.1:1025"
+        )
     }
 }
 
@@ -763,7 +765,12 @@ mod tests {
         assert!(is_local("localhost") && is_local("127.0.0.1") && is_local("[::1]"));
         assert!(!is_local("10.0.0.5") && !is_local("redis.example.com"));
         assert_eq!(default_command(true, 6390), "redis-server --port 6390");
-        assert_eq!(default_command(false, 8025), "MailHog");
+        assert_eq!(
+            default_command(false, 8025),
+            "MailHog -ui-bind-addr 127.0.0.1:8025 -api-bind-addr 127.0.0.1:8025 -smtp-bind-addr 127.0.0.1:1025"
+        );
+        assert!(default_command(false, 9000).contains("-ui-bind-addr 127.0.0.1:9000"));
+        assert!(default_command(false, 9000).contains("-smtp-bind-addr 127.0.0.1:1025"));
         assert!(names_match("redis-server", "redis-server"));
         assert!(names_match("MailHog", "mailhog"));
         assert!(!names_match("bash", "redis-server"));
