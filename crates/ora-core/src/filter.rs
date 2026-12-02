@@ -244,16 +244,88 @@ pub fn escape_like(value: &str) -> String {
     out
 }
 
-/// The filter applied to one data tab.
+/// One column of a data tab's `Sort By` list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SortKey {
+    pub column: String,
+    pub desc: bool,
+}
+
+impl SortKey {
+    pub fn new(column: impl Into<String>, desc: bool) -> Self {
+        SortKey {
+            column: column.into(),
+            desc,
+        }
+    }
+}
+
+/// The filter applied to one data tab, with its `Sort By` list (priority
+/// order: the first key sorts first).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TableFilter {
     pub conditions: Vec<FilterCondition>,
     pub join: FilterJoin,
+    pub sort: Vec<SortKey>,
 }
 
 impl TableFilter {
     pub fn new(conditions: Vec<FilterCondition>, join: FilterJoin) -> Self {
-        TableFilter { conditions, join }
+        TableFilter {
+            conditions,
+            join,
+            sort: Vec::new(),
+        }
+    }
+
+    /// The same filter, sorted by `sort`.
+    pub fn with_sort(mut self, sort: Vec<SortKey>) -> Self {
+        self.sort = sort;
+        self
+    }
+
+    /// Compare two rows by the sort list, for engines that sort in memory
+    /// (the demo connection). Unknown columns are skipped. NULLs sort last
+    /// ascending, like Oracle.
+    pub fn compare_rows(
+        &self,
+        columns: &[ColumnInfo],
+        a: &[Value],
+        b: &[Value],
+    ) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        for key in &self.sort {
+            let Some(ix) = columns
+                .iter()
+                .position(|c| c.name.eq_ignore_ascii_case(&key.column))
+            else {
+                continue;
+            };
+            let (x, y) = (a.get(ix), b.get(ix));
+            let ord = match (x, y) {
+                (Some(Value::Null) | None, Some(Value::Null) | None) => Ordering::Equal,
+                (Some(Value::Null) | None, _) => Ordering::Greater,
+                (_, Some(Value::Null) | None) => Ordering::Less,
+                (Some(x), Some(y)) => {
+                    let (xs, ys) = (x.display(), y.display());
+                    match (xs.trim().parse::<f64>(), ys.trim().parse::<f64>()) {
+                        (Ok(nx), Ok(ny)) => nx.partial_cmp(&ny).unwrap_or(Ordering::Equal),
+                        _ => xs.cmp(&ys),
+                    }
+                }
+            };
+            // DESC reverses everything, NULLs included (NULLs first).
+            let ord = if key.desc { ord.reverse() } else { ord };
+            if ord != Ordering::Equal {
+                return ord;
+            }
+        }
+        Ordering::Equal
+    }
+
+    /// ` ORDER BY "A", "B" DESC` (with a leading space), or nothing.
+    pub fn order_by_clause(&self, dialect: &dyn Dialect) -> String {
+        sort_clause(dialect, &self.sort)
     }
 
     /// Conditions that take part in the WHERE clause.
@@ -430,8 +502,9 @@ impl TablePage {
 }
 
 /// `SELECT *` from `owner.table` with the filter's WHERE clause and the
-/// dialect's row window. No `ORDER BY`: that would force a full scan to
-/// open a big table, so the order is whatever the database returns.
+/// dialect's row window. No `ORDER BY` unless the filter has a sort list:
+/// that would force a full scan to open a big table, so the order is
+/// whatever the database returns.
 pub fn select_sql(
     dialect: &dyn Dialect,
     owner: &str,
@@ -510,8 +583,37 @@ pub fn select_sql_in(
         sql.push_str(&clause);
         binds = b;
     }
-    dialect.push_page_ordered(&mut sql, page, order_by);
+    if filter.sort.iter().any(|k| !k.column.trim().is_empty()) {
+        dialect.push_page_sorted(&mut sql, page, &filter.sort, order_by);
+    } else {
+        dialect.push_page_ordered(&mut sql, page, order_by);
+    }
     BoundQuery { sql, binds }
+}
+
+/// The `ORDER BY` list of `sort`: quoted identifiers, `DESC` when needed.
+/// Empty when there is nothing to sort by.
+pub fn sort_list<D: Dialect + ?Sized>(dialect: &D, sort: &[SortKey]) -> Vec<String> {
+    sort.iter()
+        .filter(|k| !k.column.trim().is_empty())
+        .map(|k| {
+            let col = dialect.quote_ident(&k.column);
+            if k.desc {
+                format!("{col} DESC")
+            } else {
+                col
+            }
+        })
+        .collect()
+}
+
+fn sort_clause(dialect: &dyn Dialect, sort: &[SortKey]) -> String {
+    let list = sort_list(dialect, sort);
+    if list.is_empty() {
+        String::new()
+    } else {
+        format!(" ORDER BY {}", list.join(", "))
+    }
 }
 
 /// `SELECT COUNT(*)` over the rows of `table` that pass `filter`: the
@@ -543,6 +645,54 @@ pub fn count_sql_in(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn sort_keys_become_an_order_by_before_the_row_window() {
+        use crate::dialect::{MssqlDialect, OracleDialect};
+        let sort = vec![SortKey::new("LAST", false), SortKey::new("a\"b", true)];
+        let filter = TableFilter::default().with_sort(sort.clone());
+        let q = select_sql(&OracleDialect, "HR", "T", &filter, TablePage::new(0, 10));
+        assert_eq!(
+            q.sql,
+            "SELECT * FROM \"HR\".\"T\" ORDER BY \"LAST\", \"a\"\"b\" DESC FETCH FIRST 10 ROWS ONLY"
+        );
+        // No sort: no ORDER BY, as before.
+        let plain = select_sql(
+            &OracleDialect,
+            "HR",
+            "T",
+            &TableFilter::default(),
+            TablePage::new(0, 10),
+        );
+        assert!(!plain.sql.contains("ORDER BY"));
+        // Blank columns are ignored.
+        let blank = TableFilter::default().with_sort(vec![SortKey::new(" ", false)]);
+        assert!(
+            !select_sql(&OracleDialect, "HR", "T", &blank, TablePage::new(0, 10))
+                .sql
+                .contains("ORDER BY")
+        );
+        // SQL Server keeps its key columns as the tie-break.
+        let target = TableTarget::new(None, "dbo", "T");
+        let q = select_sql_in(
+            &MssqlDialect,
+            &target,
+            &TableFilter::default().with_sort(vec![SortKey::new("N", true)]),
+            TablePage::new(20, 10),
+            "NULL",
+            &["ID".to_string(), "N".to_string()],
+        );
+        assert!(
+            q.sql
+                .contains(" ORDER BY [N] DESC, [ID] OFFSET 20 ROWS FETCH NEXT 10 ROWS ONLY"),
+            "{}",
+            q.sql
+        );
+        // Count ignores the sort.
+        assert!(!count_sql(&OracleDialect, "HR", "T", &filter)
+            .sql
+            .contains("ORDER"));
+    }
 
     #[test]
     fn count_sql_applies_the_filter() {
