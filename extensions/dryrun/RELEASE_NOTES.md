@@ -1,6 +1,6 @@
 # Dry-run extension release notes
 
-## [1.1.0](https://github.com/abu-abbas/kilat/releases/tag/ext-dryrun-1.1.0) · unreleased
+## [1.1.0](https://github.com/abu-abbas/kilat/releases/tag/ext-dryrun-1.1.0) · 2026-11-26
 
 Minimum Kilat version `0.1.68`.
 
