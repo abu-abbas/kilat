@@ -74,6 +74,9 @@ impl std::error::Error for CallError {}
 pub struct Hello {
     pub id: String,
     pub version: String,
+    /// The extension sorts `query_table` by the filter's `sort` list. An
+    /// older extension does not say so and would return unsorted rows.
+    pub sort: bool,
 }
 
 /// A running extension program.
@@ -137,6 +140,7 @@ impl ExtProcess {
             hello: Hello {
                 id: String::new(),
                 version: String::new(),
+                sort: false,
             },
         };
         let reply = process.call(
@@ -158,7 +162,8 @@ impl ExtProcess {
         if id != expected_id {
             return Err(process.fail(&format!("it is {id}, expected {expected_id}")));
         }
-        process.hello = Hello { id, version };
+        let sort = matches!(reply.get("sort"), Some(Json::Bool(true)));
+        process.hello = Hello { id, version, sort };
         Ok(process)
     }
 
@@ -406,7 +411,8 @@ mod tests {
             p.hello,
             Hello {
                 id: "mock".into(),
-                version: "1.0.0".into()
+                version: "1.0.0".into(),
+                sort: false,
             }
         );
         let mut chunks = 0;

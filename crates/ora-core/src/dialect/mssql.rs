@@ -77,6 +77,28 @@ impl Dialect for MssqlDialect {
         ));
     }
 
+    /// The user's sort first, then the key columns they did not name, so
+    /// rows with equal sort values keep a stable order between pages.
+    fn push_page_sorted(
+        &self,
+        sql: &mut String,
+        page: TablePage,
+        sort: &[crate::filter::SortKey],
+        order_by: &[String],
+    ) {
+        let mut list = crate::filter::sort_list(self, sort);
+        for key in order_by {
+            if !sort.iter().any(|k| k.column.eq_ignore_ascii_case(key)) {
+                list.push(self.quote_ident(key));
+            }
+        }
+        sql.push_str(&format!(" ORDER BY {}", list.join(", ")));
+        sql.push_str(&format!(
+            " OFFSET {} ROWS FETCH NEXT {} ROWS ONLY",
+            page.offset, page.limit
+        ));
+    }
+
     fn push_page(&self, sql: &mut String, page: TablePage) {
         self.push_page_ordered(sql, page, &[]);
     }

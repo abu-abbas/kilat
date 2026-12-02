@@ -217,6 +217,23 @@ pub trait Dialect: Sync {
         self.push_page(sql, page);
     }
 
+    /// [`Dialect::push_page_ordered`] with the user's `Sort By` list in
+    /// front: `ORDER BY` those columns, then the row window. An engine that
+    /// pages by key (SQL Server) overrides this to append its key columns
+    /// as the tie-break.
+    fn push_page_sorted(
+        &self,
+        sql: &mut String,
+        page: TablePage,
+        sort: &[crate::filter::SortKey],
+        order_by: &[String],
+    ) {
+        let _ = order_by;
+        sql.push_str(" ORDER BY ");
+        sql.push_str(&crate::filter::sort_list(self, sort).join(", "));
+        self.push_page(sql, page);
+    }
+
     /// How a driver of this engine writes bind variables.
     fn bind_style(&self) -> BindStyle {
         BindStyle::Colon

@@ -341,9 +341,15 @@ impl DbClient for DemoClient {
                 row[col] = edit.value.clone().map_or(Value::Null, Value::Text);
             }
         }
-        let rows: Vec<Vec<Value>> = rows
+        let mut rows: Vec<(usize, Vec<Value>)> = rows
             .into_iter()
             .filter(|(_, row)| filter.matches(&columns, row))
+            .collect();
+        if !filter.sort.is_empty() {
+            rows.sort_by(|(_, a), (_, b)| filter.compare_rows(&columns, a, b));
+        }
+        let rows: Vec<Vec<Value>> = rows
+            .into_iter()
             .skip(page.offset)
             .map(|(ix, mut row)| {
                 if page.rowid {

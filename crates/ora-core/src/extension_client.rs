@@ -279,6 +279,12 @@ impl DbClient for RemoteClient {
         filter: &TableFilter,
         page: TablePage,
     ) -> Result<QueryResult, DbError> {
+        // An extension from before Sort By would quietly ignore the sort.
+        if !filter.sort.is_empty() && self.process.as_ref().is_some_and(|p| !p.hello.sort) {
+            return Err(DbError::new(
+                "This extension is too old for Sort By. Update it in Settings > Extensions.",
+            ));
+        }
         let request = scoped(
             database,
             vec![

@@ -12,7 +12,7 @@
 
 use crate::dialect::DbKind;
 use crate::filter::{
-    FilterCondition, FilterJoin, FilterOp, TableFilter, TablePage, MAX_PAGE_LIMIT,
+    FilterCondition, FilterJoin, FilterOp, SortKey, TableFilter, TablePage, MAX_PAGE_LIMIT,
 };
 use crate::model::{
     ClippedValue, ColumnDef, ColumnInfo, ConnectionAccess, ConnectionEnvironment,
@@ -594,7 +594,7 @@ const FILTER_OPS: [(&str, FilterOp); 14] = [
 ];
 
 pub fn filter_to_json(f: &TableFilter) -> Json {
-    obj(vec![
+    let mut pairs = vec![
         (
             "join",
             Json::Str(
@@ -624,7 +624,25 @@ pub fn filter_to_json(f: &TableFilter) -> Json {
                     .collect(),
             ),
         ),
-    ])
+    ];
+    // Only sent when set, so a filter without a sort is what it always was.
+    if !f.sort.is_empty() {
+        pairs.push((
+            "sort",
+            Json::Arr(
+                f.sort
+                    .iter()
+                    .map(|k| {
+                        obj(vec![
+                            ("column", Json::Str(k.column.clone())),
+                            ("desc", Json::Bool(k.desc)),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ));
+    }
+    obj(pairs)
 }
 
 pub fn filter_from_json(j: &Json) -> Result<TableFilter, String> {
@@ -652,7 +670,24 @@ pub fn filter_from_json(j: &Json) -> Result<TableFilter, String> {
         })
     })
     .collect::<Result<Vec<_>, String>>()?;
-    Ok(TableFilter { conditions, join })
+    // `sort` is optional: a request from an app that predates it has none.
+    let sort = match j.get("sort") {
+        None | Some(Json::Null) => Vec::new(),
+        Some(v) => list(v, "sort")?
+            .iter()
+            .map(|k| {
+                Ok(SortKey {
+                    column: get_str(k, "column")?,
+                    desc: matches!(k.get("desc"), Some(Json::Bool(true))),
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?,
+    };
+    Ok(TableFilter {
+        conditions,
+        join,
+        sort,
+    })
 }
 
 pub fn page_to_json(p: &TablePage) -> Json {
@@ -921,6 +956,15 @@ mod tests {
             .map(|(_, op)| FilterCondition::new("c", *op, "1,2"))
             .collect();
         let filter = TableFilter::new(conditions, FilterJoin::Or);
+        // A filter without a sort sends no `sort` key at all.
+        assert!(filter_to_json(&filter).get("sort").is_none());
+        let sorted = filter
+            .clone()
+            .with_sort(vec![SortKey::new("A", true), SortKey::new("B", false)]);
+        assert_eq!(
+            filter_from_json(&through_text(&filter_to_json(&sorted))).unwrap(),
+            sorted
+        );
         let back = filter_from_json(&through_text(&filter_to_json(&filter))).unwrap();
         assert_eq!(back, filter);
         let page = TablePage {

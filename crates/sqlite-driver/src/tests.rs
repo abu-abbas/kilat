@@ -192,6 +192,31 @@ fn paging_and_filters_use_limit_offset_and_binds() {
 }
 
 #[test]
+fn sort_by_orders_the_whole_table_before_paging() {
+    let db = TempDb::new("sort");
+    let mut client = db.client();
+    // Salary descending: NULL is smallest in SQLite, so it comes last.
+    let sorted = TableFilter::default().with_sort(vec![ora_core::SortKey::new("salary", true)]);
+    let all = client
+        .query_table("main", "emp", &sorted, TablePage::new(0, 10))
+        .unwrap();
+    let names: Vec<_> = all.rows.iter().map(|r| r[1].clone()).collect();
+    assert_eq!(
+        names,
+        [
+            Value::Text("Budi".into()),
+            Value::Text("Ana".into()),
+            Value::Text("Cici".into())
+        ]
+    );
+    // The second page of the sorted table, not of the stored order.
+    let second = client
+        .query_table("main", "emp", &sorted, TablePage::new(1, 1))
+        .unwrap();
+    assert_eq!(second.rows[0][1], Value::Text("Ana".into()));
+}
+
+#[test]
 fn catalog_lists_objects_columns_indexes_and_ddl() {
     let db = TempDb::new("catalog");
     let mut client = db.client();

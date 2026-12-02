@@ -93,6 +93,8 @@ fn serve_loop<R: BufRead, W: Write>(
                     ("protocol".into(), Json::Num(PROTOCOL as f64)),
                     ("id".into(), Json::Str(ext_id.into())),
                     ("version".into(), Json::Str(version.into())),
+                    // `query_table` honours the filter's `sort` list.
+                    ("sort".into(), Json::Bool(true)),
                 ]);
                 send(out, id, "result", reply)?;
             }

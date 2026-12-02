@@ -32,10 +32,15 @@ The first request is always:
 
 and the extension must answer, within a few seconds:
 
-    {"id": 1, "result": {"protocol": 1, "id": "sqlite", "version": "1.0.0"}}
+    {"id": 1, "result": {"protocol": 1, "id": "sqlite", "version": "1.0.0", "sort": true}}
 
 `protocol` must equal the host's, and `id` must be the id the extension is
 installed under. Anything else is refused.
+
+`sort: true` says that `query_table` honours the optional `sort` list of its
+`filter` (see below). An extension that does not send it is an older build:
+the app refuses to ask it for a sorted page instead of showing rows in the
+wrong order.
 
 ## Shutdown
 Kilat sends `{"id":0,"method":"shutdown"}` and closes stdin. The extension
@@ -64,6 +69,13 @@ always an object. A method an extension cannot do answers with an error.
 | `list_constraints`, `trigger_scripts` | `owner`, `table` | lists |
 | `explain_plan`, `explain_plan_nodes` | `sql` | text lines / plan nodes |
 | `explain_analyze` | `sql` | text lines. Runs the statement inside a transaction that is always rolled back (PostgreSQL 1.0.1+, MySQL 1.0.2+); Kilat 0.1.63+ shows the Explain analyze button only for a dialect that declares it |
+
+### Sort By
+`filter` is `{join, conditions, sort?}`. `sort` is a list of
+`{column, desc}` in priority order; an absent or empty list means no
+`ORDER BY`. The statement is built by `ora-core` (`select_sql_in`), which
+quotes every column with the engine's rules, so a driver that uses it
+needs no code of its own. `count_table` ignores `sort`.
 
 ### Databases of one server (SQL Server)
 A server that lets one session read several databases (`Capabilities.databases`)

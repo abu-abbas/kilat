@@ -4,7 +4,7 @@
 //! module only holds the UI state and renders the bar.
 
 use gpui_kit::component::checkbox::Checkbox;
-use ora_core::filter::{select_sql_in, TableTarget};
+use ora_core::filter::{select_sql_in, SortKey, TableTarget};
 use ora_core::{
     FilterCondition, FilterJoin, FilterOp, TableFilter, TablePage, MAX_PAGE_LIMIT, ROWID_COLUMN,
 };
@@ -92,6 +92,9 @@ pub(super) struct DataTab {
     join: FilterJoin,
     /// The filter the grid currently reflects (what Refresh re-runs).
     pub(super) applied: TableFilter,
+    /// The Sort By chips in the bar (priority order). `applied.sort` is
+    /// what the grid reflects; Apply copies this list over it.
+    sort_draft: Vec<SortKey>,
     show_sql: bool,
     pub(super) show_filters: bool,
     /// The row Details panel on the right of the grid.
@@ -210,6 +213,7 @@ impl DataTab {
             rows: Vec::new(),
             join: FilterJoin::And,
             applied: TableFilter::default(),
+            sort_draft: Vec::new(),
             show_sql: false,
             show_filters: false,
             show_details: false,
@@ -247,7 +251,8 @@ impl DataTab {
         self.columns = columns;
     }
 
-    /// The filter Apply All would run: every checked row.
+    /// The filter Apply All would run: every checked row, and the sort
+    /// chips as they stand.
     fn draft(&self, cx: &App) -> TableFilter {
         TableFilter::new(
             self.rows
@@ -257,6 +262,7 @@ impl DataTab {
                 .collect(),
             self.join,
         )
+        .with_sort(self.sort_draft.clone())
     }
 }
 
@@ -465,7 +471,13 @@ impl Workbench {
             ),
             None => data.draft(cx),
         };
+        // One row applies on its own: the sort stays as it was applied.
+        let filter = match only {
+            Some(_) => filter.with_sort(data.applied.sort.clone()),
+            None => filter,
+        };
         if let Some(data) = self.data_mut() {
+            data.sort_draft = filter.sort.clone();
             data.applied = filter;
             data.count.reset();
         }
@@ -577,10 +589,158 @@ impl Workbench {
             return;
         };
         data.rows.clear();
-        data.applied = TableFilter::default();
+        // Clear drops the filters; the sort stays (Clear All Sorts is in
+        // the sort chip's menu).
+        data.applied = TableFilter::default().with_sort(data.applied.sort.clone());
         data.count.reset();
         self.add_filter_row(None, None, window, cx);
         self.show_page(0, window, cx);
+    }
+
+    /// Add a sort chip on the first column that is not sorted yet.
+    pub(super) fn sort_add(&mut self, cx: &mut Context<Self>) {
+        let Some(data) = self.data_mut() else {
+            return;
+        };
+        let used: HashSet<&str> = data.sort_draft.iter().map(|k| k.column.as_str()).collect();
+        let Some(column) = data.columns.iter().find(|c| !used.contains(c.as_str())) else {
+            return;
+        };
+        let key = SortKey::new(column.clone(), false);
+        data.sort_draft.push(key);
+        cx.notify();
+    }
+
+    /// Change one chip; `f` gets the chip at `ix`.
+    pub(super) fn sort_edit(
+        &mut self,
+        ix: usize,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut SortKey),
+    ) {
+        if let Some(key) = self.data_mut().and_then(|d| d.sort_draft.get_mut(ix)) {
+            f(key);
+        }
+        cx.notify();
+    }
+
+    /// Move chip `ix` one place left (`-1`) or right (`1`): the priority.
+    pub(super) fn sort_move(&mut self, ix: usize, delta: isize, cx: &mut Context<Self>) {
+        if let Some(data) = self.data_mut() {
+            let to = ix as isize + delta;
+            if to >= 0 && (to as usize) < data.sort_draft.len() {
+                data.sort_draft.swap(ix, to as usize);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn sort_delete(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if let Some(data) = self.data_mut() {
+            if ix < data.sort_draft.len() {
+                data.sort_draft.remove(ix);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Chips as text, one `COLUMN ASC|DESC` per line, for Copy.
+    pub(super) fn sort_copy(&mut self, only: Option<usize>, cx: &mut Context<Self>) {
+        let Some(data) = self.tabs.get(self.active_tab).and_then(|t| t.data.as_ref()) else {
+            return;
+        };
+        let text: Vec<String> = data
+            .sort_draft
+            .iter()
+            .enumerate()
+            .filter(|(ix, _)| only.is_none_or(|o| o == *ix))
+            .map(|(_, k)| format!("{} {}", k.column, if k.desc { "DESC" } else { "ASC" }))
+            .collect();
+        if text.is_empty() {
+            return;
+        }
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.join("\n")));
+        self.conn.status = "Sort copied to the clipboard.".into();
+        cx.notify();
+    }
+
+    /// Paste chips copied by [`Self::sort_copy`]: lines of `COLUMN
+    /// [ASC|DESC]` for columns this table has. A column already sorted
+    /// takes the pasted direction.
+    pub(super) fn sort_paste(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
+            return;
+        };
+        let Some(data) = self.data_mut() else {
+            return;
+        };
+        let mut pasted = 0;
+        for line in text.lines().take(64) {
+            let line = line.trim();
+            let (name, desc) = match line.rsplit_once(char::is_whitespace) {
+                Some((n, d)) if d.eq_ignore_ascii_case("desc") => (n.trim(), true),
+                Some((n, d)) if d.eq_ignore_ascii_case("asc") => (n.trim(), false),
+                _ => (line, false),
+            };
+            let Some(column) = data
+                .columns
+                .iter()
+                .find(|c| c.eq_ignore_ascii_case(name))
+                .cloned()
+            else {
+                continue;
+            };
+            match data.sort_draft.iter_mut().find(|k| k.column == column) {
+                Some(key) => key.desc = desc,
+                None => data.sort_draft.push(SortKey::new(column, desc)),
+            }
+            pasted += 1;
+        }
+        self.conn.status = if pasted == 0 {
+            "Nothing to paste: the clipboard holds no column of this table.".into()
+        } else {
+            format!("Pasted {pasted} sort column(s). Press Apply to sort.")
+        };
+        cx.notify();
+    }
+
+    /// Run the sort chips: sorts the whole table (the database does it),
+    /// from the first page, under the applied filter.
+    pub(super) fn sort_apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.conn.busy {
+            self.conn.status = "An operation is already running.".to_string();
+            cx.notify();
+            return;
+        }
+        if self.blocked_by_staged_edits(cx) {
+            return;
+        }
+        if let Some(data) = self.data_mut() {
+            data.applied.sort = data.sort_draft.clone();
+        }
+        self.show_page(0, window, cx);
+    }
+
+    /// Drop every sort chip and reload; with `filters` the filter rows go
+    /// as well (Clear All Filters & Sorts).
+    pub(super) fn sort_clear(
+        &mut self,
+        filters: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.conn.busy {
+            return;
+        }
+        if let Some(data) = self.data_mut() {
+            data.sort_draft.clear();
+            data.applied.sort.clear();
+        }
+        if filters {
+            self.clear_filters(window, cx);
+        } else {
+            self.show_page(0, window, cx);
+        }
     }
 
     /// Switch the bottom tab. Structure, Index and DDL are fetched from
@@ -1110,6 +1270,7 @@ impl Workbench {
                 }
                 menu
             });
+        bar = bar.child(self.render_sort_row(data, theme, cx));
         let applied_count = applied.len();
         // Wraps in a narrow window; the hint truncates first.
         bar = bar.child(
@@ -1241,6 +1402,136 @@ impl Workbench {
             );
         }
         bar.into_any_element()
+    }
+
+    /// `Sort By [column v] [+] Apply`: one chip per sorted column, first
+    /// chip first. A chip's arrow flips ascending/descending, its name
+    /// opens the column list, right-click opens the chip's menu.
+    fn render_sort_row(
+        &self,
+        data: &DataTab,
+        theme: &gpui_kit::component::Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let view = cx.entity();
+        let count = data.sort_draft.len();
+        let dirty = data.sort_draft != data.applied.sort;
+        let mut row = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(SPACE_2))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(crate::theme::ui_size(theme, FONT_LABEL))
+                    .text_color(theme.muted_foreground)
+                    .child("Sort By"),
+            );
+        for (ix, key) in data.sort_draft.iter().enumerate() {
+            let column_view = view.clone();
+            let columns = data.columns.clone();
+            let current = key.column.clone();
+            let column_button = Button::new(("sort-col", ix))
+                .ghost()
+                .small()
+                .child(select_trigger(key.column.clone(), theme))
+                .w(px(140.))
+                .dropdown_menu(move |menu, _, _| {
+                    let mut menu = menu.scrollable(true).max_h(px(360.)).min_w(px(200.));
+                    for column in &columns {
+                        let pick = column.clone();
+                        let view = column_view.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(column.clone())
+                                .checked(*column == current)
+                                .on_click(move |_, _, cx: &mut App| {
+                                    let pick = pick.clone();
+                                    view.update(cx, |this, cx| {
+                                        this.sort_edit(ix, cx, |k| k.column = pick)
+                                    });
+                                }),
+                        );
+                    }
+                    menu
+                });
+            let flip = Button::new(("sort-dir", ix))
+                .ghost()
+                .xsmall()
+                .icon(if key.desc {
+                    IconName::ArrowDown
+                } else {
+                    IconName::ArrowUp
+                })
+                .tooltip(if key.desc {
+                    "Descending. Click for ascending."
+                } else {
+                    "Ascending. Click for descending."
+                })
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.sort_edit(ix, cx, |k| k.desc = !k.desc)),
+                );
+            let menu_view = view.clone();
+            let menu_columns = data.columns.clone();
+            let menu_key = key.clone();
+            row = row.child(
+                div()
+                    .id(("sort-chip", ix))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .rounded(px(RADIUS_MD))
+                    .border_1()
+                    .border_color(if dirty { theme.primary } else { theme.border })
+                    .bg(theme.background)
+                    .context_menu(move |menu, window, cx| {
+                        sort_chip_menu(
+                            menu,
+                            window,
+                            cx,
+                            &menu_view,
+                            ix,
+                            count,
+                            &menu_key,
+                            &menu_columns,
+                        )
+                    })
+                    .child(column_button)
+                    .child(div().flex_none().px(px(2.)).child(flip)),
+            );
+        }
+        let can_add = data
+            .columns
+            .iter()
+            .any(|c| !data.sort_draft.iter().any(|k| &k.column == c));
+        row.child(
+            Button::new("sort-add")
+                .small()
+                .icon(IconName::Plus)
+                .tooltip("Add a column to sort by")
+                .disabled(!can_add)
+                .on_click(cx.listener(|this, _, _, cx| this.sort_add(cx))),
+        )
+        .child({
+            let apply = Button::new("sort-apply")
+                .small()
+                .label("Apply")
+                .tooltip("Sort the whole table by these columns")
+                .disabled(self.conn.busy || !dirty)
+                .on_click(cx.listener(|this, _, window, cx| this.sort_apply(window, cx)));
+            if dirty {
+                apply.primary()
+            } else {
+                apply
+            }
+        })
+        .when(count == 0 && data.applied.sort.is_empty(), |row| {
+            row.child(caption_text(
+                "No sort. The database returns rows in its own order.".to_string(),
+                theme,
+            ))
+        })
     }
 
     fn render_filter_row(
@@ -1736,4 +2027,97 @@ impl Workbench {
                 )
             })
     }
+}
+
+/// The right-click menu of a Sort By chip (Navicat's): change the field,
+/// direction, priority, copy/paste and clearing.
+#[allow(clippy::too_many_arguments)]
+fn sort_chip_menu(
+    menu: PopupMenu,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+    view: &Entity<Workbench>,
+    ix: usize,
+    count: usize,
+    key: &SortKey,
+    columns: &[String],
+) -> PopupMenu {
+    let act = |view: &Entity<Workbench>,
+               f: fn(&mut Workbench, usize, &mut Window, &mut Context<Workbench>)| {
+        let view = view.clone();
+        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+            view.update(cx, |this, cx| f(this, ix, window, cx));
+        }
+    };
+    let field_view = view.clone();
+    let current = key.column.clone();
+    let columns = columns.to_vec();
+    menu.min_w(px(220.))
+        .submenu("Change Field", window, cx, move |mut menu, _, _| {
+            menu = menu.scrollable(true).max_h(px(360.));
+            for column in &columns {
+                let (pick, view) = (column.clone(), field_view.clone());
+                menu = menu.item(
+                    PopupMenuItem::new(column.clone())
+                        .checked(*column == current)
+                        .on_click(move |_, _, cx: &mut App| {
+                            let pick = pick.clone();
+                            view.update(cx, |this, cx| this.sort_edit(ix, cx, |k| k.column = pick));
+                        }),
+                );
+            }
+            menu
+        })
+        .separator()
+        .item(
+            PopupMenuItem::new("Sort Ascending")
+                .checked(!key.desc)
+                .on_click(act(view, |this, ix, _, cx| {
+                    this.sort_edit(ix, cx, |k| k.desc = false)
+                })),
+        )
+        .item(
+            PopupMenuItem::new("Sort Descending")
+                .checked(key.desc)
+                .on_click(act(view, |this, ix, _, cx| {
+                    this.sort_edit(ix, cx, |k| k.desc = true)
+                })),
+        )
+        .separator()
+        .item(
+            PopupMenuItem::new("Move Left")
+                .disabled(ix == 0)
+                .on_click(act(view, |this, ix, _, cx| this.sort_move(ix, -1, cx))),
+        )
+        .item(
+            PopupMenuItem::new("Move Right")
+                .disabled(ix + 1 >= count)
+                .on_click(act(view, |this, ix, _, cx| this.sort_move(ix, 1, cx))),
+        )
+        .separator()
+        .item(
+            PopupMenuItem::new("Copy")
+                .on_click(act(view, |this, ix, _, cx| this.sort_copy(Some(ix), cx))),
+        )
+        .item(
+            PopupMenuItem::new("Copy All Sorts")
+                .on_click(act(view, |this, _, _, cx| this.sort_copy(None, cx))),
+        )
+        .item(PopupMenuItem::new("Paste").on_click(act(view, |this, _, _, cx| this.sort_paste(cx))))
+        .separator()
+        .item(
+            PopupMenuItem::new("Delete")
+                .on_click(act(view, |this, ix, _, cx| this.sort_delete(ix, cx))),
+        )
+        .item(
+            PopupMenuItem::new("Clear All Sorts").on_click(act(view, |this, _, window, cx| {
+                this.sort_clear(false, window, cx)
+            })),
+        )
+        .item(
+            PopupMenuItem::new("Clear All Filters & Sorts")
+                .on_click(act(view, |this, _, window, cx| {
+                    this.sort_clear(true, window, cx)
+                })),
+        )
 }

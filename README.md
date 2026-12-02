@@ -67,6 +67,7 @@ How it works:
 
 - Dense, virtualized grid with **Limit/Offset** paging (1,000 rows by default), a row **Count** and a **Columns** picker. On Oracle the first 100 rows show as soon as they arrive while the rest of the page loads, and very wide tables show their first columns early.
 - **Filter bar** with AND/OR, values sent as bind variables, a SQL preview with Copy SQL and Open in SQL editor, and **Quick Filter** from a right click on a cell.
+- **Sort By** under the filter bar: one chip per column (ascending or descending, first chip first), added with **+** and run with **Apply**. The database sorts the whole table (`ORDER BY`), not just the loaded page, together with the filter and paging. Right click a chip for Change Field, direction, Move Left/Right, Copy/Paste and Clear.
 - **Edit in place**: double click a cell or press Enter, move between cells with Tab, Shift+Tab and Enter, paste a block of cells (TSV), add, **duplicate** or delete rows. Pending changes are coloured until you Apply, and nothing is committed until you press Commit.
 - Copy rows as values, field names, INSERT/UPDATE statements or TSV; the context menu copies every picked cell.
 - Bottom tabs **Data / Structure / Index / DDL**, a **Details** panel for the selected row, and an **Info** panel for the query log and errors.
@@ -76,6 +77,8 @@ How it works:
 | ![Filter bar](docs/screenshots/filter-bar.png) | ![Pending edits](docs/screenshots/cell-edit.png) |
 | **Grid context menu** | **View Script** |
 | ![Copy, edit, duplicate, delete and Quick Filter](docs/screenshots/grid-menu.png) | ![DDL in a script tab](docs/screenshots/view-script.png) |
+| **Sort By** | **Sort By chip menu** |
+| ![Sort By chips](docs/screenshots/sort-by.png) | ![Sort By right-click menu](docs/screenshots/sort-by-menu.png) |
 
 ### SQL editor
 
