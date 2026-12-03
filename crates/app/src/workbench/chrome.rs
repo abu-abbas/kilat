@@ -251,6 +251,12 @@ impl Workbench {
         // pushing the bottom panel past the window instead of scrolling.
         if self.whats_new_active() {
             main = main.child(self.render_whats_new_page(theme, cx));
+        } else if self.show_empty_workspace
+            && self.rail == RailPanel::History
+            && self.history_preview.is_some()
+        {
+            let sql = self.history_preview.clone().unwrap_or_default();
+            main = main.child(self.render_history_preview(&sql, theme, cx));
         } else if self.show_empty_workspace {
             main = main.child(
                 div()

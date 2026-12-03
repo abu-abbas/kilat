@@ -515,6 +515,9 @@ pub struct Workbench {
     settings: settings::SettingsState,
     profiles: Vec<SavedProfile>,
     history: Vec<HistoryEntry>,
+    /// SQL of the History item picked with a single click; shown read-only
+    /// in the empty work area while the History rail panel is open.
+    history_preview: Option<String>,
     tabs: Vec<QueryTab>,
     active_tab: usize,
     /// Stand-in used while every tab is closed (the workspace is empty), so
@@ -664,6 +667,7 @@ impl Workbench {
             settings,
             profiles: store::load_profiles(),
             history: store::load_history(),
+            history_preview: None,
             tabs: Vec::new(),
             active_tab: 0,
             scratch_tab,
@@ -909,8 +913,20 @@ impl Render for Workbench {
                                 .into_any_element(),
                             ),
                         };
+                        let history_preview = (self.rail == RailPanel::History
+                            && self.show_empty_workspace
+                            && !self.whats_new_active())
+                        .then(|| self.history_preview.clone())
+                        .flatten();
                         let main = if let Some(main) = tool_main {
                             main
+                        } else if !connected && history_preview.is_some() {
+                            self.render_history_preview(
+                                history_preview.as_deref().unwrap_or_default(),
+                                &theme,
+                                cx,
+                            )
+                            .into_any_element()
                         } else if connected || !self.show_empty_workspace || self.whats_new_active()
                         {
                             self.render_main(&theme, cx).into_any_element()
