@@ -352,6 +352,8 @@ impl Workbench {
             let preview = entry.sql.split_whitespace().collect::<Vec<_>>().join(" ");
             let sql = entry.sql.clone();
             let favorite = entry.favorite;
+            let selected =
+                !favorites_only && self.history_preview.as_deref() == Some(entry.sql.as_str());
             list = list.child(
                 div()
                     .flex()
@@ -360,7 +362,9 @@ impl Workbench {
                     .rounded(px(RADIUS_SM))
                     .h(px(TREE_ROW_HEIGHT))
                     .flex_none()
-                    .bg(if visible_ix % 2 == 0 {
+                    .bg(if selected {
+                        theme.accent
+                    } else if visible_ix % 2 == 0 {
                         theme.table_even
                     } else {
                         theme.table
@@ -381,6 +385,10 @@ impl Workbench {
                             .px(px(SPACE_2))
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                                if event.click_count() == 1 {
+                                    this.history_preview = Some(sql.clone());
+                                    cx.notify();
+                                }
                                 if event.click_count() == 2 {
                                     this.new_tab_with_sql(sql.clone(), window, cx);
                                     this.active_tab()
@@ -432,6 +440,67 @@ impl Workbench {
 }
 
 impl Workbench {
+    /// Read-only SQL preview for the selected History item (third column).
+    pub(super) fn render_history_preview(
+        &self,
+        sql: &str,
+        theme: &gpui_kit::component::Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let open_sql = sql.to_string();
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.))
+            .min_h(px(0.))
+            .bg(theme.background)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .flex_none()
+                    .px(px(SPACE_3))
+                    .py(px(SPACE_2))
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.muted_foreground)
+                            .child("History preview"),
+                    )
+                    .child(
+                        Button::new("history-preview-open")
+                            .small()
+                            .outline()
+                            .label("Open in editor")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.new_tab_with_sql(open_sql.clone(), window, cx);
+                                this.active_tab()
+                                    .editor
+                                    .read(cx)
+                                    .focus_handle(cx)
+                                    .focus(window, cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .id("history-preview-scroll")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .p(px(SPACE_3))
+                    .font_family(theme.mono_font_family.clone())
+                    .text_size(theme.mono_font_size)
+                    .text_color(theme.foreground)
+                    .child(sql.to_string()),
+            )
+    }
+
     fn persist_history(&mut self) {
         if let Err(err) = store::save_history(&self.history) {
             self.push_message(format!("Failed to save query history: {err}"));
@@ -448,6 +517,7 @@ impl Workbench {
 
     fn clear_history(&mut self, cx: &mut Context<Self>) {
         self.history.clear();
+        self.history_preview = None;
         self.persist_history();
         cx.notify();
     }
