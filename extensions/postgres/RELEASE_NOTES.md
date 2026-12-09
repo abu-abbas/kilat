@@ -1,5 +1,11 @@
 # PostgreSQL extension release notes
 
+## [1.0.3](https://github.com/abu-abbas/kilat/releases/tag/ext-postgres-1.0.3) · 2026-12-09
+
+Minimum Kilat version `0.1.55`.
+
+- Rebuilt with updated dependencies, including serde_json 1.0.157, which fixes security advisories (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659) in the version used before. Nothing else changes.
+
 ## [1.0.2](https://github.com/abu-abbas/kilat/releases/tag/ext-postgres-1.0.2) · 2026-12-02
 
 Minimum Kilat version `0.1.55`. Sort By on the data tab needs Kilat 0.1.73 and newer; with an older Kilat the extension keeps working without it.

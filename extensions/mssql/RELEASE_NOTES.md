@@ -8,6 +8,12 @@ example, SQL Server 2014 SP1 build `12.0.4100.1` predates TLS 1.2 support.
 See [Microsoft KB3135244](https://learn.microsoft.com/en-us/troubleshoot/sql/database-engine/connect/tls-1-2-support-microsoft-sql-server)
 for the minimum builds and applicable updates.
 
+## [1.0.5](https://github.com/abu-abbas/kilat/releases/tag/ext-mssql-1.0.5) · 2026-12-09
+
+Minimum Kilat version `0.1.64`.
+
+- Rebuilt with updated dependencies, including serde_json 1.0.157, which fixes security advisories (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659) in the version used before. pretty-hex moves to 0.4.2, because 0.4.3 was withdrawn (yanked) by its author. Nothing else changes.
+
 ## [1.0.4](https://github.com/abu-abbas/kilat/releases/tag/ext-mssql-1.0.4) · 2026-12-02
 
 Minimum Kilat version `0.1.64`. Sort By on the data tab needs Kilat 0.1.73 and newer; with an older Kilat the extension keeps working without it.

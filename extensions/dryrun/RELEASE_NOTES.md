@@ -1,5 +1,11 @@
 # Dry-run extension release notes
 
+## [1.1.1](https://github.com/abu-abbas/kilat/releases/tag/ext-dryrun-1.1.1) · 2026-12-09
+
+Minimum Kilat version `0.1.68`.
+
+- Rebuilt with updated dependencies, including serde_json 1.0.157, which fixes security advisories (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659) in the version used before. Nothing else changes.
+
 ## [1.1.0](https://github.com/abu-abbas/kilat/releases/tag/ext-dryrun-1.1.0) · 2026-11-26
 
 Minimum Kilat version `0.1.68`.
