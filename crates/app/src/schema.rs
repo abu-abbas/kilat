@@ -106,10 +106,14 @@ pub fn shown_name(object: &SchemaObject) -> &str {
     }
 }
 
-/// Tables and views whose name matches `query`, best first, for Quick
-/// Open: exact name, then prefix, then substring, then the typed letters
-/// in order (`empdt` finds `EMP_DETAILS`). Case-insensitive; an empty
-/// query lists everything alphabetically. At most `limit` results.
+/// Objects whose name matches `query`, best first, for Quick Open: exact
+/// name, then prefix, then substring, then the typed letters in order
+/// (`empdt` finds `EMP_DETAILS`). Every kind the explorer lists is
+/// searched except the recycle bin, which has nothing to open. Rows with
+/// the same rank and name follow the explorer's tab order (a table before
+/// its primary-key index, the index before the constraint).
+/// Case-insensitive; an empty query lists everything alphabetically. At
+/// most `limit` results.
 pub fn quick_open_matches<'a>(
     objects: &'a [SchemaObject],
     query: &str,
@@ -118,7 +122,7 @@ pub fn quick_open_matches<'a>(
     let query = query.trim().to_lowercase();
     let mut scored: Vec<(u8, &SchemaObject)> = objects
         .iter()
-        .filter(|o| has_data(&o.kind))
+        .filter(|o| quick_open_searches(&o.kind))
         .filter_map(|o| {
             let name = o.name.to_lowercase();
             let score = if query.is_empty() || name.starts_with(&query) {
@@ -133,8 +137,49 @@ pub fn quick_open_matches<'a>(
             Some((score, o))
         })
         .collect();
-    scored.sort_by(|(sa, a), (sb, b)| sa.cmp(sb).then_with(|| a.name.cmp(&b.name)));
+    scored.sort_by(|(sa, a), (sb, b)| {
+        sa.cmp(sb)
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| category_rank(&a.kind).cmp(&category_rank(&b.kind)))
+            .then_with(|| a.owner.cmp(&b.owner))
+    });
     scored.into_iter().take(limit).map(|(_, o)| o).collect()
+}
+
+/// Kinds Quick Open searches: whatever the explorer lists, minus the
+/// recycle bin (double-clicking a dropped object opens nothing).
+fn quick_open_searches(kind: &ObjectKind) -> bool {
+    *kind != ObjectKind::RecycleBin && ObjectCategory::ALL.iter().any(|c| c.contains(kind))
+}
+
+/// Position of `kind`'s explorer tab, used to order same-named objects.
+fn category_rank(kind: &ObjectKind) -> usize {
+    ObjectCategory::ALL
+        .iter()
+        .position(|c| c.contains(kind))
+        .unwrap_or(ObjectCategory::ALL.len())
+}
+
+/// Singular name of an object kind, shown beside Quick Open rows so an
+/// index and a constraint with the same name can be told apart.
+pub fn kind_label(kind: &ObjectKind) -> &str {
+    match kind {
+        ObjectKind::Table => "Table",
+        ObjectKind::View => "View",
+        ObjectKind::MaterializedView => "Materialized View",
+        ObjectKind::Index => "Index",
+        ObjectKind::Sequence => "Sequence",
+        ObjectKind::Procedure => "Procedure",
+        ObjectKind::Function => "Function",
+        ObjectKind::Package => "Package",
+        ObjectKind::Trigger => "Trigger",
+        ObjectKind::Synonym => "Synonym",
+        ObjectKind::Type => "Type",
+        ObjectKind::DbLink => "DB Link",
+        ObjectKind::Constraint => "Constraint",
+        ObjectKind::RecycleBin => "Recycle Bin",
+        ObjectKind::Other(raw) => raw,
+    }
 }
 
 fn is_subsequence(needle: &str, haystack: &str) -> bool {
@@ -258,17 +303,49 @@ mod tests {
                 .map(|o| o.name.as_str())
                 .collect()
         };
-        // Exact first, then prefix, then substring; sequences never.
+        // Exact first, then prefix, then substring.
         assert_eq!(
             names("emp"),
-            ["EMP", "EMPLOYEES", "EMP_DETAILS_VIEW", "JOB_EMP"]
+            ["EMP", "EMPLOYEES", "EMP_DETAILS_VIEW", "EMP_SEQ", "JOB_EMP"]
         );
         // Letters in order, not contiguous.
         assert_eq!(names("dprt"), ["DEPARTMENTS"]);
         assert!(names("zzz").is_empty());
-        // Empty query: everything with data, alphabetical, capped.
-        assert_eq!(names("").len(), 5);
+        // Empty query: everything, alphabetical, capped.
+        assert_eq!(names("").len(), 6);
         assert_eq!(quick_open_matches(&objects, "", 2).len(), 2);
+    }
+
+    #[test]
+    fn quick_open_searches_every_explorer_kind_but_the_recycle_bin() {
+        let mut bin = obj("HR", "BIN$aa==$0", ObjectKind::RecycleBin);
+        bin.parent = Some("EMP_OLD".to_string());
+        let objects = vec![
+            obj("HR", "EMP_PK", ObjectKind::Constraint),
+            obj("HR", "EMP_PK", ObjectKind::Index),
+            obj("HR", "EMP_API", ObjectKind::Package),
+            obj("HR", "EMP_AUDIT", ObjectKind::Trigger),
+            obj("HR", "EMP_SEQ", ObjectKind::Sequence),
+            obj("HR", "EMP_JOB", ObjectKind::Other("JOB".to_string())),
+            bin,
+        ];
+        let hits: Vec<(&str, &str)> = quick_open_matches(&objects, "emp", 10)
+            .into_iter()
+            .map(|o| (o.name.as_str(), kind_label(&o.kind)))
+            .collect();
+        // Same name: explorer tab order, so the index comes before the
+        // constraint. Kinds the explorer does not list are left out.
+        assert_eq!(
+            hits,
+            [
+                ("EMP_API", "Package"),
+                ("EMP_AUDIT", "Trigger"),
+                ("EMP_PK", "Index"),
+                ("EMP_PK", "Constraint"),
+                ("EMP_SEQ", "Sequence"),
+            ]
+        );
+        assert!(quick_open_matches(&objects, "bin", 10).is_empty());
     }
 
     #[test]

@@ -1,7 +1,12 @@
 //! Quick Open: Ctrl/Cmd+P opens a small palette over the workbench. Type
-//! part of a table or view name in the current schema, pick with Up/Down
-//! or the mouse, Enter opens its data tab.
+//! part of any object name the explorer lists for the current schema
+//! (tables, views, indexes, constraints, sequences, packages, triggers…),
+//! pick with Up/Down or the mouse, and Enter does what double-clicking the
+//! explorer row does: tables and views open a data tab, anything else its
+//! DDL script. Each row carries the object's icon and kind, since an index
+//! and a constraint often share a name.
 
+use super::explorer::object_icon;
 use super::*;
 
 /// Rows listed in the palette.
@@ -26,8 +31,7 @@ impl Workbench {
             cx.notify();
             return;
         }
-        let input =
-            cx.new(|cx| InputState::new(&mut *window, cx).placeholder("Search tables and views…"));
+        let input = cx.new(|cx| InputState::new(&mut *window, cx).placeholder("Search objects…"));
         let sub = cx.subscribe_in(
             &input,
             window,
@@ -78,7 +82,8 @@ impl Workbench {
         cx.notify();
     }
 
-    /// Open the hit at `ix` (default: the highlighted one) in a data tab.
+    /// Open the hit at `ix` (default: the highlighted one) the way the
+    /// explorer's double-click would.
     fn confirm_quick_open(
         &mut self,
         ix: Option<usize>,
@@ -90,11 +95,17 @@ impl Workbench {
         let Some(object) = ix.and_then(|ix| hits.get(ix)) else {
             return;
         };
-        let (owner, name) = (object.owner.clone(), object.name.clone());
+        let object = ObjectRef {
+            database: self.conn.database(),
+            owner: object.owner.clone(),
+            name: object.name.clone(),
+            kind: object.kind.clone(),
+            parent: object.parent.clone(),
+            detail: object.detail.clone(),
+        };
         self.close_quick_open(cx);
-        self.conn.selected_object = Some(name.clone());
-        let database = self.conn.database();
-        self.open_table_data(database.as_deref(), &owner, &name, window, cx);
+        self.conn.selected_object = Some(object.name.clone());
+        self.open_object(object, window, cx);
     }
 
     pub(super) fn render_quick_open(
@@ -112,20 +123,21 @@ impl Workbench {
                 div()
                     .px(px(SPACE_3))
                     .py(px(SPACE_2))
-                    .child(empty_state_text(
-                        "No matching tables or views.".to_string(),
-                        theme,
-                    )),
+                    .child(empty_state_text("No matching objects.".to_string(), theme)),
             );
         }
         for (ix, object) in hits.iter().enumerate() {
             let selected = ix == open.selected;
-            let icon_name =
-                if matches!(object.kind, ObjectKind::View | ObjectKind::MaterializedView) {
-                    IconName::Eye
-                } else {
-                    IconName::Table
-                };
+            let icon_name = object_icon(&object.kind);
+            // "Constraint on EMPLOYEES · HR": the kind, the table it
+            // belongs to (constraints), then the owner.
+            let mut caption = schema::kind_label(&object.kind).to_string();
+            if let Some(table) = &object.parent {
+                caption.push_str(" on ");
+                caption.push_str(table);
+            }
+            caption.push_str(" · ");
+            caption.push_str(&object.owner);
             let mut row = div()
                 .id(("quick-open-row", ix))
                 .flex()
@@ -149,7 +161,7 @@ impl Workbench {
             list = list.child(
                 row.child(icon(icon_name, 14., theme.muted_foreground))
                     .child(div().flex_1().truncate().child(object.name.clone()))
-                    .child(caption_text(object.owner.clone(), theme)),
+                    .child(caption_text(caption, theme)),
             );
         }
         let card = div()
