@@ -306,8 +306,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          notes=$(git log -n 15 --no-merges --pretty='- %s' -- crates | head -15)
           VERSION="${VERSION#v}"
+          # Hanya commit sejak tag app sebelumnya (lihat skripnya).
+          notes=$(.github/scripts/release-notes.sh "$VERSION")
           gh release create "v$VERSION" out/* --target "${{ github.sha }}" \
             --title "Kilat $VERSION" \
             --notes "Dibangun dari ${{ github.sha }}"$'\n\n'"$notes" --latest
