@@ -1,5 +1,11 @@
 # MailHog extension release notes
 
+## [1.0.5](https://github.com/abu-abbas/kilat/releases/tag/ext-mailhog-1.0.5) · 2026-12-09
+
+Minimum Kilat version `0.1.60`.
+
+- Rebuilt with updated dependencies, including serde_json 1.0.157, which fixes security advisories (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659) in the version used before. Nothing else changes.
+
 ## [1.0.4](https://github.com/abu-abbas/kilat/releases/tag/ext-mailhog-1.0.4) · 2026-12-02
 
 Minimum Kilat version `0.1.60`.
