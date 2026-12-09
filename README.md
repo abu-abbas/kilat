@@ -57,7 +57,7 @@ How it works:
 - Schema dropdown, then an object type dropdown with counts: Tables, Views, Materialized Views, Indexes, Sequences, Procs (procedures, functions, packages), Triggers, Synonyms, Types, DB Links and the **Recycle Bin** (Oracle), plus a search box over a virtualized list. SQLite shows its tables, views, indexes and triggers.
 - **Double click** a table or view to open its data in a new tab.
 - **Right click** for Open Data, Describe, View Script (DDL read from the data dictionary in a few quick queries; tick **Show storage** in the DDL tab for the full `DBMS_METADATA` script), Export Data (CSV or XLSX), Import Data (CSV), **Data Transfer** and table operations. On materialized views there is also Refresh Materialized View.
-- **Quick Open** (Ctrl/Cmd+P) jumps to any table or view by name.
+- **Quick Open** (Ctrl/Cmd+P) jumps to any object in the explorer by name: tables and views open their data, indexes, constraints, sequences, packages, procedures and the rest open their DDL script.
 
 | Object types | Right click |
 |---|---|

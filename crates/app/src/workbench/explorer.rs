@@ -362,15 +362,9 @@ impl Workbench {
 /// One explorer row: icon + name. Double click opens data (tables/views)
 /// or the script (everything else); right click opens the Toad-style
 /// object menu.
-fn render_object_row(
-    ix: usize,
-    object: ObjectRef,
-    selected: bool,
-    caps: ora_core::Capabilities,
-    theme: &gpui_kit::component::Theme,
-    cx: &mut Context<Workbench>,
-) -> impl IntoElement {
-    let icon_name = match object.kind {
+/// Icon for an object kind, shared by the explorer rows and Quick Open.
+pub(super) fn object_icon(kind: &ObjectKind) -> IconName {
+    match kind {
         ObjectKind::Table => IconName::Table,
         ObjectKind::View => IconName::Eye,
         ObjectKind::MaterializedView => IconName::Columns3,
@@ -385,7 +379,18 @@ fn render_object_row(
         ObjectKind::Constraint => IconName::Key,
         ObjectKind::RecycleBin => IconName::Trash,
         ObjectKind::Other(_) => IconName::FileText,
-    };
+    }
+}
+
+fn render_object_row(
+    ix: usize,
+    object: ObjectRef,
+    selected: bool,
+    caps: ora_core::Capabilities,
+    theme: &gpui_kit::component::Theme,
+    cx: &mut Context<Workbench>,
+) -> impl IntoElement {
+    let icon_name = object_icon(&object.kind);
     let click_object = object.clone();
     let mut row = div()
         .id(("explorer-row", ix))
@@ -964,19 +969,30 @@ impl Workbench {
         self.conn.selected_object = Some(object.name.clone());
         let double_click = matches!(event, ClickEvent::Mouse(m) if m.down.click_count >= 2);
         if double_click && object.kind != ObjectKind::RecycleBin {
-            if schema::has_data(&object.kind) {
-                self.open_table_data(
-                    object.database.as_deref(),
-                    &object.owner,
-                    &object.name,
-                    window,
-                    cx,
-                );
-            } else {
-                self.view_script(object, cx);
-            }
+            self.open_object(object, window, cx);
         }
         cx.notify();
+    }
+
+    /// What double-clicking an explorer row does, also used by Quick Open:
+    /// tables and views open a data tab, anything else its DDL script.
+    pub(super) fn open_object(
+        &mut self,
+        object: ObjectRef,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if schema::has_data(&object.kind) {
+            self.open_table_data(
+                object.database.as_deref(),
+                &object.owner,
+                &object.name,
+                window,
+                cx,
+            );
+        } else {
+            self.view_script(object, cx);
+        }
     }
 
     /// Open `owner.name` in a new data tab titled after the table and run a
