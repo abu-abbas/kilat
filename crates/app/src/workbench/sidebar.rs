@@ -385,7 +385,7 @@ impl Workbench {
                             .px(px(SPACE_2))
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                                if event.click_count() == 1 {
+                                if picks_history_preview(favorites_only, event.click_count()) {
                                     this.history_preview = Some(sql.clone());
                                     cx.notify();
                                 }
@@ -437,6 +437,12 @@ impl Workbench {
         }
         panel.child(list)
     }
+}
+
+/// Whether a click on a row picks the History preview. The Favorites panel
+/// shares the row code, but its clicks must leave the History preview alone.
+fn picks_history_preview(favorites_only: bool, click_count: usize) -> bool {
+    !favorites_only && click_count == 1
 }
 
 impl Workbench {
@@ -520,5 +526,26 @@ impl Workbench {
         self.history_preview = None;
         self.persist_history();
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::picks_history_preview;
+
+    #[test]
+    fn single_click_in_history_picks_the_preview() {
+        assert!(picks_history_preview(false, 1));
+    }
+
+    #[test]
+    fn clicks_in_favorites_leave_the_history_preview_alone() {
+        assert!(!picks_history_preview(true, 1));
+        assert!(!picks_history_preview(true, 2));
+    }
+
+    #[test]
+    fn second_click_of_a_double_click_only_opens_the_editor() {
+        assert!(!picks_history_preview(false, 2));
     }
 }
