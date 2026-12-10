@@ -187,7 +187,7 @@ impl Workbench {
     }
 
     /// "Run Current" (Ctrl/Cmd+Enter, F9): the selection if there is one,
-    /// else the statement the cursor sits in (`;`, blank line or `/` line;
+    /// else the statement the cursor sits in (`;` or `/` line;
     /// PL/SQL blocks stay whole).
     pub(super) fn run_current(&mut self, cx: &mut Context<Self>) {
         if self.conn.busy || self.show_empty_workspace || self.conn.session.is_none() {
