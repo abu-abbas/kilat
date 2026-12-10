@@ -865,10 +865,10 @@ fn statement_spans(sql: &str) -> Vec<(usize, usize)> {
 }
 
 /// Statement boundaries the way Toad draws them, for the editor's Run
-/// buttons: a statement ends at a `;` outside quotes and comments, at a
-/// blank line, or at a line holding only `/`. PL/SQL (`BEGIN`/`DECLARE`
+/// buttons: a statement ends at a `;` outside quotes and comments, or at a
+/// line holding only `/`. Blank lines do not split (like Navicat). PL/SQL (`BEGIN`/`DECLARE`
 /// blocks, `CREATE [OR REPLACE] FUNCTION|PROCEDURE|PACKAGE|TRIGGER|TYPE`,
-/// `WITH FUNCTION`) is the exception: its `;` and blank lines belong to the
+/// `WITH FUNCTION`) is the exception: its `;` belongs to the
 /// block, which ends only at the `/` line (or the end of the text).
 /// Comment-only chunks never form a statement of their own; they stay with
 /// the statement after them.
@@ -936,15 +936,6 @@ pub fn script_spans(sql: &str) -> Vec<(usize, usize)> {
                 spans.push((start, i + 1));
                 start = i + 1;
                 content = false;
-            }
-            b'\n' if content && !plsql => {
-                // A blank line (only whitespace up to the next newline) ends it.
-                let rest = &sql[i + 1..];
-                if rest.find('\n').is_some_and(|n| rest[..n].trim().is_empty()) {
-                    spans.push((start, i));
-                    start = i + 1;
-                    content = false;
-                }
             }
             _ => {}
         }
@@ -1060,8 +1051,8 @@ mod tests {
     }
 
     #[test]
-    fn blank_lines_and_slash_lines_end_statements() {
-        let sql = "SELECT 1\nFROM dual\n\nSELECT 2 FROM dual\n/\nSELECT 3 FROM dual";
+    fn slash_lines_end_statements_but_blank_lines_do_not() {
+        let sql = "SELECT 1\nFROM dual\n/\nSELECT 2 FROM dual\n/\nSELECT 3 FROM dual";
         assert_eq!(
             script_statements(sql),
             [
@@ -1071,7 +1062,11 @@ mod tests {
             ]
         );
         assert_eq!(statement_at(sql, 10), "SELECT 1\nFROM dual");
-        assert_eq!(statement_at(sql, 24), "SELECT 2 FROM dual");
+        // A blank line and comments inside one statement keep it whole.
+        let q = "SELECT * FROM a\nWHERE x = 1\n\n-- -- comment\nOR EXISTS (SELECT 1 FROM b)\n\n  AND y = 2";
+        assert_eq!(script_statements(q), [q]);
+        assert_eq!(statement_at(q, q.len()), q);
+        assert_eq!(statement_at(q, 3), q);
         // Blank lines inside a block comment or string do not split.
         assert_eq!(
             script_statements("SELECT /* a\n\nb */ 1, 'x\n\ny' FROM dual").len(),
