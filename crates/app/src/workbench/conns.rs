@@ -975,6 +975,79 @@ impl Workbench {
         cx.notify();
     }
 
+    /// A connection of this profile that dropped and waits for Reconnect.
+    pub(super) fn find_lost_conn(&self, profile_ix: usize) -> Option<u64> {
+        std::iter::once(&self.conn)
+            .chain(self.parked.iter())
+            .find(|c| {
+                c.connection_lost
+                    && !c.is_open()
+                    && c.last_connection
+                        .as_ref()
+                        .is_some_and(|l| !l.demo && l.profile_ix == Some(profile_ix))
+            })
+            .map(|c| c.id)
+    }
+
+    /// "Reconnect" from the connection menu: close the session and log in
+    /// again on the same connection, keeping its tabs. Uncommitted changes
+    /// are asked about first, since closing the session rolls them back.
+    pub(super) fn request_reconnect(
+        &mut self,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(conn) = self.conn_by_id(id) else {
+            return;
+        };
+        if conn.busy {
+            return;
+        }
+        if conn.is_open() && self.guard_tx(transaction::TxAfter::Reconnect(id), cx) {
+            return;
+        }
+        self.reconnect_after_tx(id, window, cx);
+    }
+
+    pub(super) fn reconnect_after_tx(
+        &mut self,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.conn_by_id(id).is_none_or(|c| c.busy) {
+            return;
+        }
+        // Show the connection first, like a click on its row would.
+        self.activate_conn(id, cx);
+        if self.conn.id != id {
+            return;
+        }
+        if self.conn.is_open() {
+            // Drop the old session but keep the tabs: the slot becomes a
+            // "lost" connection, which the login below resumes.
+            if let Some(db) = self.conn.db.take() {
+                let _ = db.request(Job::Disconnect);
+            }
+            self.conn.session = None;
+            self.conn.connection_lost = true;
+            self.conn.lost_reason = None;
+            self.conn.clear_uncommitted();
+            self.conn.objects.clear();
+            self.conn.schemas.clear();
+            self.conn.current_schema = None;
+            self.conn.selected_object = None;
+            self.conn.op_generation += 1;
+            self.reset_catalog(None);
+            self.invalidate_connection_results(cx);
+        }
+        self.conn.auto_reconnects = 0;
+        self.push_message("Reconnecting…".to_string());
+        self.reconnect_last(window, cx);
+        cx.notify();
+    }
+
     /// Connect again to the last connection: demo and profiles with a
     /// saved password reconnect directly; anything else opens its dialog.
     pub(super) fn reconnect_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {

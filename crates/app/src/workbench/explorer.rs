@@ -279,6 +279,18 @@ impl Workbench {
                             .min_w(px(0.))
                             .child(category_button),
                     )
+                    .when(self.conn.session.is_some(), |row| {
+                        let busy = self.conn.busy;
+                        row.child(
+                            control("explorer-refresh", theme)
+                                .icon(icon(IconName::RefreshCw, 15., theme.muted_foreground))
+                                .size(px(EXPLORER_CONTROL_HEIGHT))
+                                .flex_none()
+                                .disabled(busy)
+                                .tooltip("Refresh objects")
+                                .on_click(cx.listener(|this, _, _, cx| this.load_objects(cx))),
+                        )
+                    })
                     .when(
                         current_category == ObjectCategory::Tables
                             && self.conn.session.is_some()
@@ -302,14 +314,6 @@ impl Workbench {
                         |row| {
                             let view = cx.entity();
                             row.child(
-                                control("explorer-recycle-refresh", theme)
-                                    .icon(icon(IconName::RefreshCw, 15., theme.muted_foreground))
-                                    .size(px(EXPLORER_CONTROL_HEIGHT))
-                                    .flex_none()
-                                    .tooltip("Refresh Recycle Bin")
-                                    .on_click(cx.listener(|this, _, _, cx| this.load_objects(cx))),
-                            )
-                            .child(
                                 control("explorer-recycle-purge", theme)
                                     .icon(icon(IconName::Trash, 15., theme.muted_foreground))
                                     .size(px(EXPLORER_CONTROL_HEIGHT))
