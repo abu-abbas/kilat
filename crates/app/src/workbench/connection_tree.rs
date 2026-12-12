@@ -857,6 +857,7 @@ impl Workbench {
                     let view = view.clone();
                     let transfer_view = view.clone();
                     let dup_view = view.clone();
+                    let reconnect_view = view.clone();
                     let menu = menu.item(
                         PopupMenuItem::new("Data Transfer…")
                             .icon(Icon::new(IconName::ArrowLeftRight))
@@ -874,6 +875,16 @@ impl Workbench {
                             .on_click(move |_, window, cx| {
                                 dup_view.update(cx, |this, cx| {
                                     this.duplicate_profile(ix, window, cx)
+                                });
+                            }),
+                    );
+                    let menu = menu.item(
+                        PopupMenuItem::new("Reconnect")
+                            .icon(Icon::new(IconName::RefreshCw))
+                            .disabled(busy)
+                            .on_click(move |_, window, cx| {
+                                reconnect_view.update(cx, |this, cx| {
+                                    this.request_reconnect(id, window, cx);
                                 });
                             }),
                     );
@@ -897,6 +908,8 @@ impl Workbench {
                 let edit_view = view.clone();
                 let remove_view = view.clone();
                 let dup_view = view.clone();
+                let lost = workbench.find_lost_conn(ix);
+                let reconnect_view = view.clone();
                 // Not connected: shown but disabled, so the entry is always
                 // discoverable; it needs an open connection as its source.
                 menu.item(
@@ -904,6 +917,17 @@ impl Workbench {
                         .icon(Icon::new(IconName::ArrowLeftRight))
                         .disabled(true),
                 )
+                .when_some(lost, |menu, id| {
+                    menu.item(
+                        PopupMenuItem::new("Reconnect")
+                            .icon(Icon::new(IconName::RefreshCw))
+                            .on_click(move |_, window, cx| {
+                                reconnect_view.update(cx, |this, cx| {
+                                    this.request_reconnect(id, window, cx);
+                                });
+                            }),
+                    )
+                })
                 .item(
                     PopupMenuItem::new("Connect")
                         .icon(Icon::new(IconName::LogIn))

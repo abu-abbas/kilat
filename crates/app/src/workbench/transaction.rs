@@ -116,6 +116,8 @@ impl ConnState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum TxAfter {
     Disconnect(u64),
+    /// Close the session and log in again on the same connection.
+    Reconnect(u64),
     CloseWindow,
     Quit,
 }
@@ -180,7 +182,7 @@ impl Workbench {
         std::iter::once(&self.conn)
             .chain(self.parked.iter())
             .filter(|c| c.session.is_some() && c.uncommitted)
-            .filter(|c| !matches!(after, TxAfter::Disconnect(id) if *id != c.id))
+            .filter(|c| !matches!(after, TxAfter::Disconnect(id) | TxAfter::Reconnect(id) if *id != c.id))
             .map(|c| c.id)
             .collect()
     }
@@ -274,6 +276,15 @@ impl Workbench {
     fn run_tx_after(&mut self, after: TxAfter, cx: &mut Context<Self>) {
         match after {
             TxAfter::Disconnect(id) => self.disconnect_after_tx(id, cx),
+            TxAfter::Reconnect(id) => {
+                let handle = self.window_handle;
+                cx.spawn(async move |view, cx| {
+                    let _ = cx.update_window(handle, |_, window, cx| {
+                        let _ = view.update(cx, |this, cx| this.reconnect_after_tx(id, window, cx));
+                    });
+                })
+                .detach();
+            }
             TxAfter::CloseWindow => {
                 let handle = self.window_handle;
                 cx.defer(move |cx| {
@@ -387,6 +398,7 @@ impl Workbench {
             .any(|id| self.conn_by_id(*id).is_some_and(|c| c.busy));
         let (heading, action) = match prompt.after {
             TxAfter::Disconnect(_) => ("Uncommitted changes", "before disconnecting"),
+            TxAfter::Reconnect(_) => ("Uncommitted changes", "before reconnecting"),
             TxAfter::CloseWindow => ("Uncommitted changes", "before closing the window"),
             TxAfter::Quit => ("Uncommitted changes", "before quitting"),
         };
