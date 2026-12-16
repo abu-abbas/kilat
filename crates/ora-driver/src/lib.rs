@@ -87,6 +87,27 @@ impl Default for ThinClient {
     }
 }
 
+/// USER_ERRORS of a just-compiled unit, one `line:col text` per line; `None`
+/// when it compiled cleanly or the lookup itself failed (best effort).
+fn compile_errors(conn: &oracledb::Connection, name: &str, kind: &str) -> Option<String> {
+    let (name, kind) = (name.to_string(), kind.to_string());
+    let params: [&dyn oracledb::ToDbValue; 2] = [&name, &kind];
+    let cursor = conn
+        .query(
+            "SELECT TO_CHAR(line) || ':' || TO_CHAR(position) || ' ' || text \
+             FROM user_errors WHERE name = :1 AND type = :2 \
+             AND attribute = 'ERROR' ORDER BY sequence",
+            &params,
+        )
+        .ok()?;
+    let mut lines = Vec::new();
+    for row in cursor {
+        let line: String = row.ok()?.get(0).ok()?;
+        lines.push(line);
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
 fn db_err(err: oracledb::Error) -> DbError {
     DbError::new(err.to_string())
 }
@@ -728,6 +749,15 @@ impl DbClient for ThinClient {
         let conn = self.conn()?;
         let sql = clean_statement(sql);
         let result = conn.execute(sql, &[]).map_err(db_err)?;
+        // Oracle stores a unit that failed to compile as INVALID and still
+        // answers "success". Surface its USER_ERRORS instead of a green run.
+        if let Some((name, kind)) = ora_core::sql::plsql_unit(sql) {
+            if let Some(errors) = compile_errors(conn, &name, &kind) {
+                return Err(DbError::new(format!(
+                    "{kind} {name} was created with compilation errors (INVALID):\n{errors}"
+                )));
+            }
+        }
         Ok(result.rows_affected())
     }
 

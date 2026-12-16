@@ -13,29 +13,117 @@ pub enum StatementKind {
 
 /// Strip what the thin driver rejects: trailing semicolons and a trailing
 /// `/` terminator on its own line (PL/SQL). A `/` inside an expression such
-/// as `SELECT 10/2` is left alone.
+/// as `SELECT 10/2` is left alone. The one exception is a PL/SQL unit
+/// (anonymous block, `CREATE [OR REPLACE] FUNCTION|PROCEDURE|PACKAGE
+/// [BODY]|TRIGGER|TYPE BODY`): its final `;` after `END` is part of the
+/// syntax, so one is kept (Oracle otherwise stores the unit INVALID with
+/// PLS-00103).
 pub fn clean_statement(sql: &str) -> &str {
-    let mut s = sql.trim();
+    let t = sql.trim();
+    let mut end = t.len();
+    // End (exclusive) of the leftmost `;` in the trailing run, if any.
+    let mut keep_end: Option<usize> = None;
     loop {
-        s = s.trim_end();
-        if let Some(rest) = s.strip_suffix(';') {
-            s = rest;
+        let s = t[..end].trim_end();
+        end = s.len();
+        if s.ends_with(';') {
+            end -= 1;
+            keep_end = Some(end + 1);
             continue;
         }
         // Trailing "/" only when it is the whole last line.
         match s.rfind('\n') {
             Some(idx) if s[idx + 1..].trim() == "/" => {
-                s = s[..idx].trim_end();
+                end = idx;
                 continue;
             }
             None if s.trim() == "/" => {
-                s = "";
+                end = 0;
             }
             _ => {}
         }
         break;
     }
-    s.trim()
+    let base = t[..end].trim();
+    if let Some(k) = keep_end {
+        if end > 0 && keeps_semicolon(skip_leading_comments(base)) {
+            return t[..k].trim();
+        }
+    }
+    base
+}
+
+/// Name and USER_ERRORS type of the stored unit a `CREATE [OR REPLACE]
+/// PROCEDURE|FUNCTION|PACKAGE [BODY]|TRIGGER|TYPE [BODY]` makes, e.g.
+/// `("TES", "PROCEDURE")`. Unquoted names are uppercased, a schema prefix is
+/// dropped. `None` for anything else.
+pub fn plsql_unit(sql: &str) -> Option<(String, String)> {
+    let rest = skip_leading_comments(sql.trim());
+    let mut words = rest.split_whitespace();
+    if !words.next()?.eq_ignore_ascii_case("CREATE") {
+        return None;
+    }
+    let mut kind = loop {
+        let w = words.next()?.to_ascii_uppercase();
+        match w.as_str() {
+            "OR" | "REPLACE" | "EDITIONABLE" | "NONEDITIONABLE" => {}
+            "PROCEDURE" | "FUNCTION" | "PACKAGE" | "TRIGGER" | "TYPE" => break w,
+            _ => return None,
+        }
+    };
+    let mut name = words.next()?;
+    if matches!(kind.as_str(), "PACKAGE" | "TYPE") && name.eq_ignore_ascii_case("BODY") {
+        kind.push_str(" BODY");
+        name = words.next()?;
+    }
+    // Cut at the first character that cannot be part of the name.
+    let end = name
+        .char_indices()
+        .scan(false, |quoted, (i, c)| {
+            if c == '"' {
+                *quoted = !*quoted;
+            }
+            Some((i, c, *quoted))
+        })
+        .find(|&(_, c, quoted)| !quoted && (c == '(' || c == ';'))
+        .map_or(name.len(), |(i, _, _)| i);
+    let name = &name[..end];
+    let name = name.rsplit('.').next().filter(|n| !n.is_empty())?;
+    let name = match name.strip_prefix('"').and_then(|n| n.strip_suffix('"')) {
+        Some(quoted) => quoted.to_string(),
+        None => name.to_ascii_uppercase(),
+    };
+    Some((name, kind))
+}
+
+/// True when the statement (comments already skipped) is a PL/SQL unit whose
+/// closing `;` must reach the database.
+fn keeps_semicolon(rest: &str) -> bool {
+    let mut words = rest.split_whitespace().map(|w| {
+        w.chars()
+            .take_while(char::is_ascii_alphabetic)
+            .collect::<String>()
+            .to_ascii_uppercase()
+    });
+    match words.next().as_deref() {
+        Some("BEGIN" | "DECLARE") => true,
+        Some("CREATE") => {
+            let mut prev_type = false;
+            for word in words {
+                if prev_type {
+                    return word == "BODY";
+                }
+                match word.as_str() {
+                    "OR" | "REPLACE" | "EDITIONABLE" | "NONEDITIONABLE" => {}
+                    "FUNCTION" | "PROCEDURE" | "PACKAGE" | "TRIGGER" => return true,
+                    "TYPE" => prev_type = true,
+                    _ => return false,
+                }
+            }
+            false
+        }
+        _ => false,
+    }
 }
 
 pub fn statement_kind(sql: &str) -> StatementKind {
@@ -1097,11 +1185,76 @@ mod tests {
     }
 
     #[test]
+    fn plsql_unit_names() {
+        let u = |s| plsql_unit(s);
+        assert_eq!(
+            u("CREATE OR REPLACE PROCEDURE tes_x IS BEGIN NULL; END;"),
+            Some(("TES_X".into(), "PROCEDURE".into()))
+        );
+        assert_eq!(u("-- c\ncreate or replace editionable function app.f(a number) return number is begin return 1; end;"), Some(("F".into(), "FUNCTION".into())));
+        assert_eq!(
+            u("CREATE PACKAGE BODY \"MixedCase\" IS END;"),
+            Some(("MixedCase".into(), "PACKAGE BODY".into()))
+        );
+        assert_eq!(u("CREATE TABLE t (a NUMBER)"), None);
+        assert_eq!(u("BEGIN NULL; END;"), None);
+    }
+
+    #[test]
+    fn plsql_keeps_final_semicolon() {
+        let proc = "CREATE OR REPLACE PROCEDURE tes IS\nBEGIN\n  NULL;\nEND tes;";
+        assert_eq!(clean_statement(proc), proc);
+        assert_eq!(clean_statement(&format!("{proc}\n/")), proc);
+        assert_eq!(clean_statement(&format!("{proc}\n\n/\n")), proc);
+        assert_eq!(
+            clean_statement(&format!("-- c\n{proc};;")),
+            format!("-- c\n{proc}")
+        );
+        let f = "create or replace editionable function f return number is begin return 1; end f ;";
+        assert_eq!(clean_statement(f), f);
+        for s in [
+            "CREATE PACKAGE BODY p IS END p;",
+            "CREATE TYPE BODY t IS END;",
+            "CREATE TRIGGER t BEFORE INSERT ON x BEGIN NULL; END;",
+            "DECLARE x NUMBER; BEGIN NULL; END;",
+            "BEGIN NULL; END;",
+        ] {
+            assert_eq!(clean_statement(s), s);
+        }
+        assert_eq!(clean_statement("SELECT 1 FROM dual;"), "SELECT 1 FROM dual");
+        assert_eq!(
+            clean_statement("CREATE TABLE t (a NUMBER);"),
+            "CREATE TABLE t (a NUMBER)"
+        );
+        assert_eq!(
+            clean_statement("CREATE TYPE t AS OBJECT (a NUMBER);"),
+            "CREATE TYPE t AS OBJECT (a NUMBER)"
+        );
+    }
+
+    #[test]
+    fn plsql_script_splits_before_cleaning() {
+        let script = "CREATE OR REPLACE PROCEDURE tes IS\nBEGIN\n  NULL;\nEND tes;\n/\nSELECT 1 FROM dual;\nBEGIN NULL; END;";
+        let parts: Vec<String> = script_statements(script)
+            .iter()
+            .map(|s| clean_statement(s).to_string())
+            .collect();
+        assert_eq!(
+            parts,
+            vec![
+                "CREATE OR REPLACE PROCEDURE tes IS\nBEGIN\n  NULL;\nEND tes;",
+                "SELECT 1 FROM dual",
+                "BEGIN NULL; END;",
+            ]
+        );
+    }
+
+    #[test]
     fn clean_strips_semicolons_and_slash_terminator() {
         assert_eq!(clean_statement("SELECT 1;"), "SELECT 1");
         assert_eq!(clean_statement("  SELECT 1;  \n"), "SELECT 1");
         assert_eq!(clean_statement("SELECT 1;;"), "SELECT 1");
-        assert_eq!(clean_statement("BEGIN NULL; END;\n/"), "BEGIN NULL; END");
+        assert_eq!(clean_statement("BEGIN NULL; END;\n/"), "BEGIN NULL; END;");
         assert_eq!(clean_statement("SELECT 10/2"), "SELECT 10/2");
         assert_eq!(clean_statement("SELECT 10 / 2;"), "SELECT 10 / 2");
         assert_eq!(clean_statement(""), "");
@@ -1169,7 +1322,7 @@ mod tests {
     fn clean_handles_lone_slash_and_inner_semicolons() {
         assert_eq!(clean_statement("/"), "");
         assert_eq!(clean_statement("SELECT 1\n/"), "SELECT 1");
-        assert_eq!(clean_statement("BEGIN NULL; END;\n/\n"), "BEGIN NULL; END");
+        assert_eq!(clean_statement("BEGIN NULL; END;\n/\n"), "BEGIN NULL; END;");
         assert_eq!(clean_statement("SELECT 'a;b'"), "SELECT 'a;b'");
         assert_eq!(clean_statement(";"), "");
         assert_eq!(
