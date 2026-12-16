@@ -94,13 +94,14 @@ fn stop_keeps_connection_busy_until_worker_answers(cx: &mut TestAppContext) {
             this.add_tab(window, cx);
             this.conn.op_generation = 3;
             this.conn.pending_op = Some(PendingOp::Run);
+            this.conn.pending_sql = Some("DELETE FROM t".to_string());
             this.conn.busy = true;
 
-            this.stop(cx);
+            this.stop(window, cx);
             assert!(this.conn.busy, "still busy after Stop");
             assert!(this.conn.abandoned);
             // A second Stop is a no-op.
-            this.stop(cx);
+            this.stop(window, cx);
             assert!(this.conn.busy);
 
             // The worker answers; the result is dropped, a write is noted.
@@ -125,7 +126,7 @@ fn stop_before_dispatch_frees_connection(cx: &mut TestAppContext) {
             this.conn.session = Some(session("ALPHA"));
             this.add_tab(window, cx);
             this.conn.busy = true;
-            this.stop(cx);
+            this.stop(window, cx);
             assert!(!this.conn.busy);
             assert!(!this.conn.abandoned);
         })
@@ -237,6 +238,29 @@ fn background_schemas_and_connection_loss_stay_on_their_connection(cx: &mut Test
             assert!(a.connection_lost && a.session.is_none() && a.schemas.is_empty());
             assert!(this.conn.session.is_some(), "B stays connected");
             assert_eq!(this.conn.id, 2);
+        })
+        .unwrap();
+}
+
+/// Stopping a plain SELECT closes the session and frees the UI at once
+/// instead of leaving the connection busy.
+#[gpui_kit::test]
+fn stop_of_a_select_drops_the_session(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let window = cx.add_window(Workbench::new);
+    window
+        .update(cx, |this, window, cx| {
+            this.conn.session = Some(session("ALPHA"));
+            this.add_tab(window, cx);
+            this.conn.op_generation = 3;
+            this.conn.pending_op = Some(PendingOp::Run);
+            this.conn.pending_sql = Some("SELECT * FROM big".to_string());
+            this.conn.busy = true;
+
+            this.stop(window, cx);
+            assert!(!this.conn.busy);
+            assert!(!this.conn.abandoned);
+            assert!(this.conn.op_generation > 3);
         })
         .unwrap();
 }

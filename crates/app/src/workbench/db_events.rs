@@ -313,7 +313,7 @@ impl Workbench {
         .detach();
     }
 
-    fn connection_was_lost(&mut self, cid: u64, error: String, cx: &mut Context<Self>) {
+    pub(super) fn connection_was_lost(&mut self, cid: u64, error: String, cx: &mut Context<Self>) {
         let Some(conn) = self.conn_mut(cid) else {
             return;
         };
@@ -403,7 +403,12 @@ impl Workbench {
         .detach();
     }
 
-    fn try_auto_reconnect(&mut self, cid: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn try_auto_reconnect(
+        &mut self,
+        cid: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let ready = self.conn.id == cid
             && self.conn.connection_lost
             && !self.conn.busy

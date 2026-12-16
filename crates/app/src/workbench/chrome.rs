@@ -586,8 +586,8 @@ impl Workbench {
                 .ghost()
                 .icon(IconName::Square)
                 .disabled(!busy || stopped)
-                .tooltip("Stop waiting (the operation keeps running; busy until it finishes)")
-                .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
+                .tooltip("Stop (a SELECT is cancelled by reconnecting; a write keeps running until it finishes)")
+                .on_click(cx.listener(|this, _, window, cx| this.stop(window, cx))),
         );
         if !no_active_tab && !is_data_tab {
             bar = bar

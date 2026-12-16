@@ -422,19 +422,47 @@ impl Workbench {
         cx.notify();
     }
 
-    /// Soft-cancel only: Oracle offers no cancel handle through the thin
+    /// The running operation only reads and nothing is pending in the
+    /// transaction, so dropping the session loses nothing.
+    fn is_read_only_op(&self) -> bool {
+        use ora_core::sql::{statement_kind, StatementKind};
+        if self.conn.uncommitted || self.conn.cancel_script.is_some() {
+            return false;
+        }
+        match &self.conn.pending_op {
+            Some(PendingOp::Run) => self
+                .conn
+                .pending_sql
+                .as_deref()
+                .is_none_or(|sql| statement_kind(sql) == StatementKind::Select),
+            Some(
+                PendingOp::Explain
+                | PendingOp::ListSchemas
+                | PendingOp::ListObjects
+                | PendingOp::DataStructure
+                | PendingOp::DataIndexes
+                | PendingOp::DataDdl
+                | PendingOp::LoadCell
+                | PendingOp::Ddl { .. },
+            ) => true,
+            _ => false,
+        }
+    }
+
+    /// Soft-cancel only (writes and anything that may have changed data): Oracle offers no cancel handle through the thin
     /// driver call in use, so the worker keeps running the operation until
     /// the database answers. Stop therefore stops *waiting*: the response is
     /// ignored when it arrives, but the connection stays busy until then so
     /// the user cannot start another operation (a second write) while the
     /// first may still complete. The UI must never claim a real cancel.
-    pub(super) fn stop(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.conn.busy
             || self.conn.abandoned
             || matches!(self.conn.pending_op, Some(PendingOp::ApplyEdits))
         {
             return;
         }
+        let read_only = self.is_read_only_op();
         if let Some(cancelled) = self.conn.cancel_script.take() {
             cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
         }
@@ -446,6 +474,22 @@ impl Workbench {
             self.conn.busy = false;
             self.conn.status = "Stopped.".to_string();
             cx.notify();
+            return;
+        }
+        if read_only {
+            // A read cannot leave anything behind, so Stop really stops it:
+            // the connection is closed (the worker drops it as soon as the
+            // database answers) and a fresh one is opened right away.
+            let cid = self.conn.id;
+            self.conn.pending_op = None;
+            self.conn.pending_tab = None;
+            self.connection_was_lost(
+                cid,
+                "stopped by you; reconnecting with a fresh session".to_string(),
+                cx,
+            );
+            self.conn.auto_reconnects = 0;
+            self.try_auto_reconnect(cid, window, cx);
             return;
         }
         self.conn.abandoned = true;
