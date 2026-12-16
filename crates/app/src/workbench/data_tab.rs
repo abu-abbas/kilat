@@ -1052,7 +1052,7 @@ impl Workbench {
                     "Stop fetch",
                     !busy || !matches!(self.conn.pending_op, Some(PendingOp::Run)),
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.stop(window, cx))),
             )
             .when(!data.deletes.is_empty(), |bar| {
                 bar.child(caption_text(
