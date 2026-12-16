@@ -764,7 +764,8 @@ impl DbClient for ThinClient {
                 // schema's own are kept).
                 "SELECT owner, object_name, object_type, parent, detail FROM (\
                  SELECT o.owner, o.object_name, o.object_type, \
-                 CAST(NULL AS VARCHAR2(128)) AS parent, CAST(NULL AS VARCHAR2(60)) AS detail \
+                 CAST(NULL AS VARCHAR2(128)) AS parent, \
+                 CAST(CASE WHEN o.status = 'INVALID' THEN 'INVALID' END AS VARCHAR2(60)) AS detail \
                  FROM all_objects o \
                  WHERE o.owner = :1 AND o.object_type IN \
                  ('TABLE','VIEW','MATERIALIZED VIEW','INDEX','SEQUENCE','PROCEDURE','FUNCTION','PACKAGE','TRIGGER','SYNONYM','TYPE') \
