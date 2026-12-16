@@ -418,10 +418,17 @@ fn render_object_row(
             .hover(|this| this.bg(theme.secondary));
     }
     let view = cx.entity();
+    // Oracle flags objects that failed to compile (or went stale) as
+    // INVALID; the driver reports that in `detail` for non-constraint rows.
+    let invalid = object.parent.is_none()
+        && !matches!(object.kind, ObjectKind::RecycleBin | ObjectKind::Constraint)
+        && object.detail.as_deref() == Some("INVALID");
+    let danger = theme.danger;
     row.child(icon(icon_name, 14., theme.muted_foreground))
         .child(
             div()
                 .truncate()
+                .when(invalid && !selected, |d| d.text_color(danger))
                 .child(match (&object.kind, &object.parent) {
                     (ObjectKind::RecycleBin, Some(original)) => original.clone(),
                     _ => object.name.clone(),
@@ -441,10 +448,32 @@ fn render_object_row(
                         .and_then(ora_core::recycle::RecycleInfo::parse)
                         .map(|info| info.summary()),
                     (Some(table), Some(detail)) => Some(format!("{table} · {detail}")),
-                    (None, Some(detail)) => Some(detail.clone()),
+                    (None, Some(detail)) if !invalid => Some(detail.clone()),
                     _ => None,
                 }),
         )
+        .when(invalid, |row| {
+            row.child(
+                div()
+                    .id(("explorer-invalid", ix))
+                    .flex_none()
+                    .child(icon(
+                        IconName::TriangleAlert,
+                        13.,
+                        if selected {
+                            theme.accent_foreground
+                        } else {
+                            danger
+                        },
+                    ))
+                    .tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(
+                            "INVALID: needs recompiling (right-click > Maintain: Compile)",
+                        )
+                        .build(window, cx)
+                    }),
+            )
+        })
         .context_menu(move |menu, _, _| object_menu(menu, &view, &object, caps))
 }
 
