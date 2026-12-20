@@ -1063,6 +1063,7 @@ fn imported_profiles_drop_the_sql_server_tls_exceptions() {
             access: ConnectionAccess {
                 trust_server_certificate: trust,
                 allow_legacy_tls: legacy,
+                allow_unencrypted: true,
                 ..Default::default()
             },
             save_password: false,
@@ -1072,6 +1073,7 @@ fn imported_profiles_drop_the_sql_server_tls_exceptions() {
         let imported = &import_connection_profiles(&portable).unwrap()[0];
         assert!(!imported.access.trust_server_certificate);
         assert!(!imported.access.allow_legacy_tls);
+        assert!(!imported.access.allow_unencrypted);
     }
 }
 

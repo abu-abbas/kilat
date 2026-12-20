@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use ora_core::dialect::{rewrite_binds, BindStyle};
-use ora_core::model::parse_easy_connect;
+use ora_core::model::{is_loopback_host, parse_easy_connect};
 use ora_core::sql::clean_statement;
 use ora_core::{
     ColumnDef, ColumnInfo, ConnectionProfile, DbClient, DbError, DbInfo, DbKind, FetchLimits,
@@ -215,6 +215,33 @@ fn ends_transaction(sql: &str) -> bool {
     }
 }
 
+/// A failed connect, with what to change in the profile when TLS was the
+/// reason.
+fn connect_err(err: postgres::Error, verified: bool, plaintext_allowed: bool) -> DbError {
+    let full = db_err(err);
+    let text = full.to_string();
+    let text = text
+        .strip_prefix("PostgreSQL: ")
+        .unwrap_or(&text)
+        .to_string();
+    let lower = text.to_ascii_lowercase();
+    if verified && (lower.contains("certificate") || lower.contains("invalid peer")) {
+        return DbError::new(format!(
+            "PostgreSQL: the server's certificate could not be verified ({text}). \
+             For a server you know with a self-signed certificate, turn on \
+             \"Trust server certificate\" in the connection."
+        ));
+    }
+    if !plaintext_allowed && lower.contains("tls") && lower.contains("not") {
+        return DbError::new(format!(
+            "PostgreSQL: the server does not offer TLS ({text}). Turn on \
+             \"Allow unencrypted connection\" in the connection only for a \
+             server on a network you trust: the password then travels unencrypted."
+        ));
+    }
+    full
+}
+
 /// SQLSTATE 25P01: the statement needs a transaction and none is open.
 fn no_transaction(err: &postgres::Error) -> bool {
     err.code() == Some(&postgres::error::SqlState::NO_ACTIVE_SQL_TRANSACTION)
@@ -355,16 +382,27 @@ impl DbClient for PostgresClient {
             .user(profile.username.trim())
             .password(password)
             .application_name("Kilat")
-            .connect_timeout(Duration::from_secs(15))
-            .ssl_mode(postgres::config::SslMode::Prefer);
+            .connect_timeout(Duration::from_secs(15));
+        // See `tls`: loopback keeps "prefer"; elsewhere TLS is required and
+        // checked unless the profile relaxes it.
+        let loopback = is_loopback_host(&host);
+        let access = &profile.access;
+        let verify = !loopback && !access.trust_server_certificate;
+        config.ssl_mode(if loopback || access.allow_unencrypted {
+            postgres::config::SslMode::Prefer
+        } else {
+            postgres::config::SslMode::Require
+        });
         if !database.is_empty() {
             config.dbname(&database);
         }
         if profile.access.read_only {
             config.options("-c default_transaction_read_only=on");
         }
-        let tls = tls::connector().map_err(DbError::new)?;
-        let mut client = config.connect(tls).map_err(db_err)?;
+        let tls = tls::connector(verify).map_err(DbError::new)?;
+        let mut client = config
+            .connect(tls)
+            .map_err(|e| connect_err(e, verify, loopback || access.allow_unencrypted))?;
         let row = client
             .query_one(
                 "SELECT current_user::text, current_database()::text, \

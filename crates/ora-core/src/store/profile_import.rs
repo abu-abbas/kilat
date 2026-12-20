@@ -69,6 +69,7 @@ pub fn import_connection_profiles(text: &str) -> Result<Vec<SavedProfile>, Strin
             // user turns these exceptions on locally.
             profile.access.trust_server_certificate = false;
             profile.access.allow_legacy_tls = false;
+            profile.access.allow_unencrypted = false;
             Ok(profile)
         })
         .collect()

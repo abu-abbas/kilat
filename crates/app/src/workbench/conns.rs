@@ -864,6 +864,8 @@ impl Workbench {
                                 == profile.access.trust_server_certificate
                             && last.profile.access.allow_legacy_tls
                                 == profile.access.allow_legacy_tls
+                            && last.profile.access.allow_unencrypted
+                                == profile.access.allow_unencrypted
                     })
             })
             .map(|conn| conn.id);

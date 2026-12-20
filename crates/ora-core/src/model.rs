@@ -29,10 +29,15 @@ pub struct ConnectionAccess {
     pub sysdba: bool,
     /// Do not record this connection's statements in the query history.
     pub skip_history: bool,
-    /// SQL Server: accept the server's certificate without checking it
-    /// (a self-signed one). Off by default: the connection is encrypted
-    /// and the certificate must be valid.
+    /// SQL Server, PostgreSQL, MySQL: accept the server's certificate
+    /// without checking it (a self-signed one). Off by default: the
+    /// connection is encrypted and the certificate must be valid.
     pub trust_server_certificate: bool,
+    /// PostgreSQL, MySQL: connect without TLS when the server does not
+    /// offer it. Off by default: such a server is refused, so the password
+    /// never crosses the network in the clear. Servers on this machine
+    /// (loopback) are exempt, see [`is_loopback_host`].
+    pub allow_unencrypted: bool,
     /// SQL Server: allow TLS 1.0 and 1.1 on this connection.
     pub allow_legacy_tls: bool,
 }
@@ -583,6 +588,19 @@ pub fn default_profile_name(kind: DbKind, username: &str, connect_string: &str) 
     }
 }
 
+/// Whether `host` names this machine (`localhost`, `127.x.x.x`, `::1`).
+/// Traffic to it never leaves the computer, so the PostgreSQL and MySQL
+/// drivers keep the relaxed TLS of a development server for it: TLS when
+/// the server offers it, any certificate, plain text otherwise.
+pub fn is_loopback_host(host: &str) -> bool {
+    let h = host.trim().trim_start_matches('[').trim_end_matches(']');
+    if h.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    h.parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
 /// Split an Easy Connect string back into `(host, port, service)`, for
 /// editing a saved profile. Returns `None` for anything else (connect
 /// descriptors, TNS aliases), which the form keeps as a raw TNS string.
@@ -611,6 +629,30 @@ pub fn parse_easy_connect(s: &str) -> Option<(String, String, String)> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn loopback_hosts_are_this_machine_only() {
+        for host in [
+            "localhost",
+            "LOCALHOST",
+            "127.0.0.1",
+            "127.8.9.1",
+            "::1",
+            "[::1]",
+        ] {
+            assert!(is_loopback_host(host), "{host}");
+        }
+        for host in [
+            "10.0.0.5",
+            "db.example.com",
+            "localhost.example.com",
+            "0.0.0.0",
+            "",
+        ] {
+            assert!(!is_loopback_host(host), "{host}");
+        }
+    }
+
     #[test]
     fn unread_clobs_and_their_previews() {
         let clipped = |len: u64, preview: &str, unit| ClippedValue {

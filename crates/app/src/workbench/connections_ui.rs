@@ -306,6 +306,7 @@ impl Workbench {
             );
             let access = form.access;
             let caps = form.kind.capabilities();
+            let kind = form.kind;
             let environment = Button::new("connection-environment")
                 .small()
                 .ghost()
@@ -392,7 +393,7 @@ impl Workbench {
                             })),
                     )
                 })
-                .when(caps.databases, |section| {
+                .when(kind.tls_options(), |section| {
                     section
                         .child(
                             Checkbox::new("trust-server-certificate")
@@ -412,6 +413,30 @@ impl Workbench {
                             },
                             theme,
                         ))
+                })
+                .when(kind.plaintext_option(), |section| {
+                    section
+                        .child(
+                            Checkbox::new("allow-unencrypted")
+                                .small()
+                                .label("Allow unencrypted connection")
+                                .checked(access.allow_unencrypted)
+                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                    this.connection_form.access.allow_unencrypted = *checked;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(caption_text(
+                            if access.allow_unencrypted {
+                                "A server that does not offer TLS is used without it, and the password travels unencrypted. Use it only on a network you trust.".into()
+                            } else {
+                                "A server that does not offer TLS is refused. A server on this computer (localhost) is always allowed.".into()
+                            },
+                            theme,
+                        ))
+                })
+                .when(caps.databases, |section| {
+                    section
                         .child(
                             Checkbox::new("allow-legacy-tls")
                                 .small()

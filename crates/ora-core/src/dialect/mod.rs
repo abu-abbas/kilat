@@ -50,6 +50,18 @@ pub enum DbKind {
 }
 
 impl DbKind {
+    /// The connection form shows "Trust server certificate": the server
+    /// is reached over TLS that Kilat checks.
+    pub fn tls_options(self) -> bool {
+        matches!(self, Self::Postgres | Self::Mysql | Self::Mssql)
+    }
+
+    /// The connection form shows "Allow unencrypted connection": a server
+    /// that does not offer TLS is refused unless the profile allows it.
+    pub fn plaintext_option(self) -> bool {
+        matches!(self, Self::Postgres | Self::Mysql)
+    }
+
     pub const ALL: [Self; 5] = [
         Self::Oracle,
         Self::Sqlite,

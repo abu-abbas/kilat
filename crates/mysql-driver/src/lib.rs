@@ -29,7 +29,7 @@ use mysql::prelude::Queryable;
 use mysql::session_state_change::SessionStateChange;
 use mysql::{Conn, OptsBuilder, Params, QueryResult, Value as My};
 use ora_core::dialect::{rewrite_binds, BindStyle};
-use ora_core::model::parse_easy_connect;
+use ora_core::model::{is_loopback_host, parse_easy_connect};
 use ora_core::sql::clean_statement;
 use ora_core::{
     ColumnDef, ColumnInfo, ConnectionProfile, DbClient, DbError, DbInfo, DbKind, FetchLimits,
@@ -186,6 +186,12 @@ impl MysqlClient {
     }
 }
 
+/// A TLS handshake that failed on the server's certificate.
+fn is_certificate_error(err: &mysql::Error) -> bool {
+    let text = err.to_string().to_ascii_lowercase();
+    text.contains("certificate") || text.contains("verify failed")
+}
+
 /// Statements that end the open transaction (explicitly, or by MySQL's
 /// implicit commit), for servers that do not report their transaction
 /// state. `ROLLBACK TO SAVEPOINT` keeps it open.
@@ -261,6 +267,12 @@ impl DbClient for MysqlClient {
             port.parse()
                 .map_err(|_| DbError::new(format!("'{port}' is not a port number.")))?
         };
+        // See `tls`: loopback stays relaxed; elsewhere TLS is required and
+        // checked unless the profile relaxes it.
+        let loopback = is_loopback_host(&host);
+        let access = profile.access;
+        let verify = !loopback && !access.trust_server_certificate;
+        let plaintext_allowed = loopback || access.allow_unencrypted;
         let build = |tls: bool| {
             let mut opts = OptsBuilder::new()
                 .ip_or_hostname(Some(host.clone()))
@@ -272,7 +284,7 @@ impl DbClient for MysqlClient {
                 .additional_capabilities(
                     CapabilityFlags::CLIENT_FOUND_ROWS | CapabilityFlags::CLIENT_SESSION_TRACK,
                 )
-                .ssl_opts(tls.then(tls::options));
+                .ssl_opts(tls.then(|| tls::options(verify)));
             if !database.is_empty() {
                 opts = opts.db_name(Some(database.clone()));
             }
@@ -284,8 +296,26 @@ impl DbClient for MysqlClient {
         let mut conn = match Conn::new(build(true)) {
             Ok(c) => c,
             // Retry without TLS only if the server's greeting did not offer
-            // it. A failed handshake must never downgrade the connection.
-            Err(e) if tls::is_tls_unavailable(&e) => Conn::new(build(false)).map_err(db_err)?,
+            // it, and only where plain text is allowed. A failed handshake
+            // must never downgrade the connection.
+            Err(e) if tls::is_tls_unavailable(&e) && plaintext_allowed => {
+                Conn::new(build(false)).map_err(db_err)?
+            }
+            Err(e) if tls::is_tls_unavailable(&e) => {
+                return Err(DbError::new(
+                    "MySQL: the server does not offer TLS. Turn on \"Allow unencrypted \
+                     connection\" in the connection only for a server on a network you \
+                     trust: the password then travels unencrypted.",
+                ))
+            }
+            Err(e) if verify && is_certificate_error(&e) => {
+                return Err(DbError::new(format!(
+                    "MySQL: the server's certificate could not be verified ({}). For a \
+                     server you know with a self-signed certificate, turn on \"Trust \
+                     server certificate\" in the connection.",
+                    db_err(e)
+                )))
+            }
             Err(e) => return Err(db_err(e)),
         };
         let row: Option<(String, Option<String>, String)> = conn

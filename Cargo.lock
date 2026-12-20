@@ -6763,6 +6763,7 @@ dependencies = [
  "ora-core",
  "postgres",
  "rustls",
+ "rustls-native-certs",
  "sqlite-driver",
  "tokio-postgres-rustls",
 ]
