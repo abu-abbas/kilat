@@ -22,7 +22,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// The protocol version this host speaks.
@@ -51,6 +51,9 @@ pub enum CallError {
     Closed(String),
     /// The program broke the protocol; it was killed.
     Protocol(String),
+    /// The program failed the check before it starts (see
+    /// [`set_program_check`]) and was not run.
+    Refused(String),
 }
 
 impl std::fmt::Display for CallError {
@@ -63,6 +66,7 @@ impl std::fmt::Display for CallError {
             }
             CallError::Closed(log) => write!(f, "The extension stopped: {}", log.trim()),
             CallError::Protocol(why) => write!(f, "The extension broke the protocol: {why}"),
+            CallError::Refused(why) => f.write_str(why),
         }
     }
 }
@@ -77,6 +81,19 @@ pub struct Hello {
     /// The extension sorts `query_table` by the filter's `sort` list. An
     /// older extension does not say so and would return unsorted rows.
     pub sort: bool,
+}
+
+/// Checks a program before [`ExtProcess::start`] runs it (the app checks
+/// a downloaded extension against its release signature). Without one,
+/// as in tests, programs start unchecked.
+pub type ProgramCheck = fn(&Path) -> Result<(), String>;
+
+static PROGRAM_CHECK: OnceLock<ProgramCheck> = OnceLock::new();
+
+/// Install the check every extension program must pass before it starts.
+/// Only the first call counts.
+pub fn set_program_check(check: ProgramCheck) {
+    let _ = PROGRAM_CHECK.set(check);
 }
 
 /// A running extension program.
@@ -101,6 +118,9 @@ impl ExtProcess {
         app_version: &str,
         timeout: Duration,
     ) -> Result<Self, CallError> {
+        if let Some(check) = PROGRAM_CHECK.get() {
+            check(program).map_err(CallError::Refused)?;
+        }
         Self::start_command(Command::new(program), expected_id, app_version, timeout)
     }
 

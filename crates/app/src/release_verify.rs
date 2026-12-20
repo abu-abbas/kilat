@@ -146,6 +146,44 @@ pub fn verify_index(
     Ok(index)
 }
 
+/// Check a downloaded extension program before it starts, against the
+/// release signature saved next to it at install: a program changed on
+/// disk since then does not run. Programs outside the extensions folder
+/// (development builds) are not checked. Installed as the
+/// [`ora_core::extension_host::set_program_check`] hook.
+pub fn check_extension_program(program: &Path) -> Result<(), String> {
+    let root = ora_core::store::config_dir().join("extensions");
+    if !program.starts_with(&root) {
+        return Ok(());
+    }
+    check_installed_program(program, release_public_key())
+}
+
+/// `extensions/<id>/<version>/<file>` with `<file>.minisig` beside it,
+/// signed for `<version>`.
+fn check_installed_program(program: &Path, public_key: &str) -> Result<(), String> {
+    let file = program
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let version = program
+        .parent()
+        .and_then(Path::file_name)
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let reinstall = "Reinstall it in Settings > Extensions.";
+    let signature = std::fs::read_to_string(program.with_file_name(signature_name(&file)))
+        .map_err(|_| {
+            format!(
+                "{file} has no saved release signature (it was installed before Kilat \
+                 checked extensions when they start). {reinstall}"
+            )
+        })?;
+    let comment = verify::verify_minisign_file(program, &[public_key], &signature)
+        .map_err(|e| format!("{file} does not match its release signature ({e}). {reinstall}"))?;
+    check_signed_version(&comment, &version, &file).map_err(|e| format!("{e}. {reinstall}"))
+}
+
 /// The trusted comment must carry `version:<version>` exactly.
 fn check_signed_version(comment: &str, version: &str, what: &str) -> Result<(), String> {
     match verify::signed_version(comment) {
@@ -304,6 +342,34 @@ mod tests {
         assert!(check_signed_version("version:v0.1.35", "0.1.35", "x").is_ok());
         assert!(check_signed_version("timestamp:1 file:x", "0.1.35", "x").is_err());
         assert!(check_signed_version("version:0.1.3", "0.1.35", "x").is_err());
+    }
+
+    /// An installed extension runs only while it matches the signature
+    /// saved at install, for the version it is installed under.
+    #[test]
+    fn installed_programs_are_checked_before_they_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let version_dir = dir.path().join("sqlite").join("0.1.35");
+        std::fs::create_dir_all(&version_dir).unwrap();
+        // The release's signed checksum list stands in for a program.
+        let program = version_dir.join(SUMS_NAME);
+        std::fs::write(&program, SUMS).unwrap();
+        let sig = version_dir.join(signature_name(SUMS_NAME));
+        assert!(
+            check_installed_program(&program, key()).is_err(),
+            "no signature"
+        );
+        std::fs::write(&sig, SUMS_SIG).unwrap();
+        check_installed_program(&program, key()).unwrap();
+        // Changed on disk.
+        std::fs::write(&program, format!("{SUMS}x")).unwrap();
+        assert!(check_installed_program(&program, key()).is_err());
+        // Signed for another version than the folder says.
+        let other = dir.path().join("sqlite").join("0.1.36");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join(SUMS_NAME), SUMS).unwrap();
+        std::fs::write(other.join(signature_name(SUMS_NAME)), SUMS_SIG).unwrap();
+        assert!(check_installed_program(&other.join(SUMS_NAME), key()).is_err());
     }
 
     #[test]

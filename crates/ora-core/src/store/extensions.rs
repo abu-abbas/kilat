@@ -233,6 +233,8 @@ pub fn save_extensions(ext: &Extensions) -> std::io::Result<()> {
 //
 // Layout under the config dir:
 //   extensions/<id>/<version>/<file>   the verified program
+//   extensions/<id>/<version>/<file>.minisig  its release signature, checked
+//                                      again each time the program starts
 //   extensions/<id>/installed.json     {"version": "...", "file": "..."}
 // The caller verifies the file (checksum and signature) before
 // [`finish_remote_install`]; nothing here trusts the network.
@@ -244,6 +246,21 @@ pub struct RemoteInstall {
     pub version: String,
     pub file: String,
     pub path: PathBuf,
+}
+
+impl RemoteInstall {
+    /// The release signature saved next to the program at install, which
+    /// the app checks again before it starts the program. `None` for an
+    /// extension installed before Kilat kept it.
+    pub fn signature(&self) -> Option<String> {
+        fs::read_to_string(signature_path(&self.path)).ok()
+    }
+}
+
+fn signature_path(program: &Path) -> PathBuf {
+    let mut name = program.file_name().unwrap_or_default().to_os_string();
+    name.push(".minisig");
+    program.with_file_name(name)
 }
 
 fn remote_root_in(dir: &Path) -> PathBuf {
@@ -288,6 +305,7 @@ pub fn finish_remote_install_in(
     version: &str,
     file: &str,
     staged: &Path,
+    signature: &str,
 ) -> std::io::Result<RemoteInstall> {
     use std::io::{Error, ErrorKind};
     if !crate::extension_index::valid_id(id) || !safe_part(version) || !safe_part(file) {
@@ -310,6 +328,7 @@ pub fn finish_remote_install_in(
         let _ = fs::remove_file(&part);
         return Err(err);
     }
+    fs::write(signature_path(&target), signature)?;
     write_json_file(
         &ext_dir,
         "installed.json",
@@ -355,8 +374,9 @@ pub fn finish_remote_install(
     version: &str,
     file: &str,
     staged: &Path,
+    signature: &str,
 ) -> std::io::Result<RemoteInstall> {
-    finish_remote_install_in(&config_dir(), id, version, file, staged)
+    finish_remote_install_in(&config_dir(), id, version, file, staged, signature)
 }
 
 pub fn remove_remote_install(id: &str) -> std::io::Result<()> {
@@ -426,10 +446,13 @@ mod tests {
         let staged = dir.join("staged.bin");
         fs::write(&staged, b"v1").unwrap();
         assert!(remote_install_in(&dir, "sqlite").is_none());
-        let a = finish_remote_install_in(&dir, "sqlite", "1.0.0", "ext-sqlite", &staged).unwrap();
+        let a = finish_remote_install_in(&dir, "sqlite", "1.0.0", "ext-sqlite", &staged, "sig")
+            .unwrap();
         assert_eq!(fs::read(&a.path).unwrap(), b"v1");
+        assert_eq!(a.signature().as_deref(), Some("sig"));
         fs::write(&staged, b"v2").unwrap();
-        let b = finish_remote_install_in(&dir, "sqlite", "1.1.0", "ext-sqlite", &staged).unwrap();
+        let b = finish_remote_install_in(&dir, "sqlite", "1.1.0", "ext-sqlite", &staged, "sig")
+            .unwrap();
         let now = remote_install_in(&dir, "sqlite").unwrap();
         assert_eq!(now.version, "1.1.0");
         assert_eq!(now.path, b.path);
@@ -445,9 +468,9 @@ mod tests {
         let dir = temp_dir("unsafe");
         let staged = dir.join("s");
         fs::write(&staged, b"x").unwrap();
-        assert!(finish_remote_install_in(&dir, "../x", "1.0.0", "f", &staged).is_err());
-        assert!(finish_remote_install_in(&dir, "ok", "../1", "f", &staged).is_err());
-        assert!(finish_remote_install_in(&dir, "ok", "1.0.0", "a/b", &staged).is_err());
+        assert!(finish_remote_install_in(&dir, "../x", "1.0.0", "f", &staged, "sig").is_err());
+        assert!(finish_remote_install_in(&dir, "ok", "../1", "f", &staged, "sig").is_err());
+        assert!(finish_remote_install_in(&dir, "ok", "1.0.0", "a/b", &staged, "sig").is_err());
         assert!(!dir.join("extensions").exists());
         let _ = fs::remove_dir_all(dir);
     }

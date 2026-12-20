@@ -81,6 +81,8 @@ fn main() {
     // Before anything reads or writes the config folder.
     let migration_error = ora_core::store::migrate_legacy_config_dir();
     crash_log::install();
+    // A downloaded extension runs only while it matches its release signature.
+    ora_core::extension_host::set_program_check(release_verify::check_extension_program);
     if let Some(message) = migration_error {
         error_log::append(&format!("config folder migration failed: {message}"));
     }
