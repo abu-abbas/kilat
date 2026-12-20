@@ -328,25 +328,31 @@ impl DbObjectReadBuffer<'_> {
             }
             crate::DB_TYPE_RAW => DbValue::Bytes(bytes.to_vec()),
             crate::DB_TYPE_NUMBER => {
-                DbValue::Number(crate::OracleNumber::from_buf(bytes))
+                DbValue::Number(checked::<crate::OracleNumber>(bytes)?)
             }
             crate::DB_TYPE_BINARY_INTEGER => {
                 let value =
-                    i32::from_be_bytes(bytes.to_vec().try_into().unwrap());
+                    i32::from_be_bytes(bytes.try_into().map_err(|_| {
+                        Error::out_of_range(
+                            "the server sent a malformed value",
+                        )
+                    })?);
                 DbValue::Number(value.to_string().parse()?)
             }
             crate::DB_TYPE_BINARY_FLOAT => {
-                DbValue::BinaryFloat(f32::from_buf(bytes))
+                DbValue::BinaryFloat(checked::<f32>(bytes)?)
             }
             crate::DB_TYPE_BINARY_DOUBLE => {
-                DbValue::BinaryDouble(f64::from_buf(bytes))
+                DbValue::BinaryDouble(checked::<f64>(bytes)?)
             }
-            crate::DB_TYPE_BOOLEAN => DbValue::Boolean(bool::from_buf(bytes)),
+            crate::DB_TYPE_BOOLEAN => {
+                DbValue::Boolean(checked::<bool>(bytes)?)
+            }
             crate::DB_TYPE_INTERVAL_DS => {
-                DbValue::IntervalDS(crate::OracleIntervalDS::from_buf(bytes))
+                DbValue::IntervalDS(checked::<crate::OracleIntervalDS>(bytes)?)
             }
             crate::DB_TYPE_INTERVAL_YM => {
-                DbValue::IntervalYM(crate::OracleIntervalYM::from_buf(bytes))
+                DbValue::IntervalYM(checked::<crate::OracleIntervalYM>(bytes)?)
             }
             value if value.is_date_type() => {
                 if bytes.len() == 13 && bytes[11] & 0x80 != 0 {
@@ -354,7 +360,7 @@ impl DbObjectReadBuffer<'_> {
                         "object timestamp with a time zone region".into(),
                     ));
                 }
-                DbValue::Timestamp(crate::OracleTimestamp::from_buf(bytes))
+                DbValue::Timestamp(checked::<crate::OracleTimestamp>(bytes)?)
             }
             crate::DB_TYPE_CLOB
             | crate::DB_TYPE_NCLOB
@@ -445,4 +451,13 @@ fn validate_scalar_length(
         return Err(Error::unexpected_result());
     }
     Ok(())
+}
+
+/// Patched (gpui-like-toad): decode an attribute value from the server
+/// after checking its shape, so malformed bytes are an error, not a panic.
+fn checked<T: FromBuf>(bytes: &[u8]) -> Result<T, Error> {
+    if bytes.is_empty() || !T::valid(bytes) {
+        return Err(Error::out_of_range("the server sent a malformed value"));
+    }
+    Ok(T::from_buf(bytes))
 }

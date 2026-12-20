@@ -285,6 +285,10 @@ impl ReadBuffer {
         let bytes = self.read_bytes_with_length()?;
         if bytes.is_empty() {
             Ok(None)
+        } else if !<T>::valid(&bytes) {
+            // Patched (gpui-like-toad): a value the decoder would index
+            // past or underflow on is an error, not a panic.
+            Err(Error::out_of_range("the server sent a malformed value"))
         } else {
             Ok(Some(<T>::from_buf(&bytes)))
         }
@@ -322,6 +326,13 @@ impl ReadBuffer {
 
 pub(crate) trait FromBuf {
     fn from_buf(buf: &[u8]) -> Self;
+
+    /// Patched (gpui-like-toad): whether `buf` (not empty) has the shape
+    /// [`FromBuf::from_buf`] expects, checked before it is called on bytes
+    /// from the server.
+    fn valid(_buf: &[u8]) -> bool {
+        true
+    }
 }
 
 impl FromBuf for bool {
@@ -331,6 +342,10 @@ impl FromBuf for bool {
 }
 
 impl FromBuf for f32 {
+    fn valid(buf: &[u8]) -> bool {
+        buf.len() == 4
+    }
+
     fn from_buf(buf: &[u8]) -> f32 {
         let mut raw_bytes: [u8; 4] = [0; 4];
         raw_bytes.copy_from_slice(buf);
@@ -347,6 +362,10 @@ impl FromBuf for f32 {
 }
 
 impl FromBuf for f64 {
+    fn valid(buf: &[u8]) -> bool {
+        buf.len() == 8
+    }
+
     fn from_buf(buf: &[u8]) -> f64 {
         let mut raw_bytes: [u8; 8] = [0; 8];
         raw_bytes.copy_from_slice(buf);
@@ -416,4 +435,42 @@ pub(crate) trait FromBufFallible {
     fn from_buf_fallible(buf: &mut ReadBuffer) -> Result<Self, Error>
     where
         Self: Sized;
+}
+
+// Patched (gpui-like-toad): malformed values from the server are errors.
+#[cfg(test)]
+mod malformed_tests {
+    use super::*;
+    use crate::{OracleNumber, OracleTimestamp};
+
+    fn read<T: FromBuf>(value: &[u8]) -> Result<Option<T>, Error> {
+        let mut bytes = vec![value.len() as u8];
+        bytes.extend_from_slice(value);
+        ReadBuffer::from_bytes(&bytes).read_value::<T>()
+    }
+
+    #[test]
+    fn dates_need_seven_bytes_and_a_valid_time() {
+        // 2024-01-31 10:20:30
+        assert!(
+            read::<OracleTimestamp>(&[120, 124, 1, 31, 11, 21, 31]).is_ok()
+        );
+        assert!(read::<OracleTimestamp>(&[120, 124, 1]).is_err());
+        assert!(
+            read::<OracleTimestamp>(&[120, 124, 1, 31, 0, 21, 31]).is_err()
+        );
+    }
+
+    #[test]
+    fn numbers_keep_to_twenty_mantissa_bytes() {
+        // 123
+        assert!(read::<OracleNumber>(&[0xC2, 2, 24]).is_ok());
+        // -123
+        assert!(read::<OracleNumber>(&[0x3D, 100, 78, 102]).is_ok());
+        let mut long = vec![0xC2];
+        long.extend([2u8; 30]);
+        assert!(read::<OracleNumber>(&long).is_err());
+        assert!(read::<OracleNumber>(&[0xC2, 0]).is_err());
+        assert!(read::<f64>(&[1, 2, 3]).is_err());
+    }
 }

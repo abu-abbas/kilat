@@ -8,6 +8,12 @@ example, SQL Server 2014 SP1 build `12.0.4100.1` predates TLS 1.2 support.
 See [Microsoft KB3135244](https://learn.microsoft.com/en-us/troubleshoot/sql/database-engine/connect/tls-1-2-support-microsoft-sql-server)
 for the minimum builds and applicable updates.
 
+## 1.0.6 · Unreleased
+
+Minimum Kilat version `0.1.64`.
+
+- After `COMMIT` or `ROLLBACK` typed in the editor, the next change waits for Commit again. Before, it was saved at once and Rollback could not undo it. Commit also ends a transaction opened with `BEGIN TRANSACTION` in the editor.
+
 ## [1.0.5](https://github.com/abu-abbas/kilat/releases/tag/ext-mssql-1.0.5) · 2026-12-09
 
 Minimum Kilat version `0.1.64`.

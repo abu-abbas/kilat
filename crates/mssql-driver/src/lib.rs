@@ -181,6 +181,21 @@ impl MssqlClient {
             .ok_or_else(|| DbError::new("The server did not name the current database."))
     }
 
+    /// Bring `in_tx` in line with the server after a statement: a
+    /// `COMMIT` or `ROLLBACK` typed in the editor ends the transaction, and
+    /// the next write must open a new one instead of running in autocommit.
+    fn sync_tx(&mut self) -> Result<(), DbError> {
+        let open = self
+            .text_rows("SELECT @@TRANCOUNT")?
+            .into_iter()
+            .next()
+            .and_then(|r| r.into_iter().next().flatten())
+            .and_then(|n| n.parse::<i64>().ok())
+            .unwrap_or(0);
+        self.in_tx = open > 0;
+        Ok(())
+    }
+
     fn begin_if_needed(&mut self) -> Result<(), DbError> {
         if !self.in_tx {
             self.raw("BEGIN TRANSACTION")?;
@@ -235,8 +250,11 @@ impl MssqlClient {
         let Self { rt, conn, .. } = self;
         let conn = conn.as_mut().ok_or_else(|| DbError::new("not connected"))?;
         let params: Vec<&dyn ToSql> = binds.iter().map(|b| b as &dyn ToSql).collect();
-        rt.block_on(async { conn.execute(sql, &params).await.map(|r| r.total()) })
-            .map_err(db_err)
+        let result = rt
+            .block_on(async { conn.execute(sql, &params).await.map(|r| r.total()) })
+            .map_err(db_err);
+        self.sync_tx()?;
+        result
     }
 
     /// The columns a table is ordered by when paged: its primary key, else
@@ -426,7 +444,10 @@ impl DbClient for MssqlClient {
             return Err(DbError::new("empty statement"));
         }
         self.begin_if_needed()?;
-        self.batch(sql)
+        let result = self.batch(sql);
+        // Also after an error: a failed batch may have ended the transaction.
+        self.sync_tx()?;
+        result
     }
 
     fn execute_binds(&mut self, sql: &str, binds: &[String]) -> Result<u64, DbError> {
@@ -451,9 +472,14 @@ impl DbClient for MssqlClient {
     }
 
     fn commit(&mut self) -> Result<(), DbError> {
-        if self.in_tx {
+        // A BEGIN TRANSACTION typed in the editor nests: each COMMIT only
+        // lowers @@TRANCOUNT by one, so commit until none is left.
+        for _ in 0..32 {
+            if !self.in_tx {
+                break;
+            }
             self.raw("COMMIT TRANSACTION")?;
-            self.in_tx = false;
+            self.sync_tx()?;
         }
         Ok(())
     }

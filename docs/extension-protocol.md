@@ -95,7 +95,10 @@ target and `ORDER BY` as the grid.
 
 The profile sent by `connect` also carries `access.trust_server_certificate`
 (a flag, false when absent): accept the server's TLS certificate without
-checking it.
+checking it, and `access.allow_unencrypted` (PostgreSQL and MySQL, false when
+absent): connect without TLS when the server does not offer it. Without
+these, a server that is not on this machine must offer TLS with a certificate
+the operating system trusts.
 
 Row results: every `chunk` is `{"rows": [row, ...]}` (a row is a list of
 cells, see below), at most about 512 KB each. The closing `result` has the

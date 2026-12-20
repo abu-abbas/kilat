@@ -68,6 +68,10 @@ pub(super) fn profile_to_json(p: &SavedProfile) -> Json {
             "allow_legacy_tls".into(),
             Json::Bool(p.access.allow_legacy_tls),
         ),
+        (
+            "allow_unencrypted".into(),
+            Json::Bool(p.access.allow_unencrypted),
+        ),
         ("save_password".to_string(), Json::Bool(p.save_password)),
     ])
 }
@@ -110,6 +114,10 @@ pub(super) fn profile_from_json(v: &Json) -> Option<SavedProfile> {
                 .unwrap_or(false),
             allow_legacy_tls: v
                 .get("allow_legacy_tls")
+                .and_then(Json::as_bool)
+                .unwrap_or(false),
+            allow_unencrypted: v
+                .get("allow_unencrypted")
                 .and_then(Json::as_bool)
                 .unwrap_or(false),
             // Files from before this option keep recording history.

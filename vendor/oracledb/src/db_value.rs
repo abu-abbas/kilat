@@ -56,6 +56,11 @@ use crate::vector::Vector;
 use crate::write_buffer::ToBuf;
 use crate::write_buffer::WriteBuffer;
 
+/// Patched (gpui-like-toad): most elements reserved ahead from a count the
+/// server sent. Larger vectors still grow as their elements are read, but a
+/// bogus count can no longer reserve gigabytes and abort the process.
+const PREALLOCATE_MAX: usize = 1 << 16;
+
 pub enum DbValue {
     Array(DbRow),
     BinaryDouble(f64),
@@ -133,7 +138,8 @@ impl DbValue {
         db_type: &'static DbType,
     ) -> Result<Option<DbValue>, Error> {
         let num_elements = resp.read_ub4()? as usize;
-        let mut array: Vec<Option<DbValue>> = Vec::with_capacity(num_elements);
+        let mut array: Vec<Option<DbValue>> =
+            Vec::with_capacity(num_elements.min(PREALLOCATE_MAX));
         for _ in 0..num_elements {
             array.push(DbValue::scalar_from_response(
                 resp, client, statement, db_type, false,

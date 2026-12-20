@@ -73,6 +73,11 @@ impl fmt::Debug for OracleIntervalYM {
 }
 
 impl FromBuf for OracleIntervalYM {
+    // Patched (gpui-like-toad): years and months.
+    fn valid(buf: &[u8]) -> bool {
+        buf.len() >= 5
+    }
+
     fn from_buf(buf: &[u8]) -> Self {
         let years = u32::from_be_bytes(buf[0..4].try_into().unwrap());
         Self {

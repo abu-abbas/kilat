@@ -278,6 +278,30 @@ fn history_round_trip_dedupe_and_cap() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Passwords never reach the history file, and only this account can
+/// read it.
+#[test]
+fn history_keeps_passwords_out() {
+    let dir = scratch("history-secrets");
+    let mut entries = Vec::new();
+    record_history(&mut entries, "CREATE USER app IDENTIFIED BY s3cret", 1);
+    record_history(&mut entries, "ALTER ROLE app PASSWORD 'p4ss'", 2);
+    save_history_in(&dir, &entries).unwrap();
+    let text = fs::read_to_string(dir.join("history.json")).unwrap();
+    assert!(!text.contains("s3cret") && !text.contains("p4ss"), "{text}");
+    assert!(text.contains("IDENTIFIED BY ***"), "{text}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = fs::metadata(dir.join("history.json"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn theme_preference_round_trip() {
     let dir = scratch("theme");
@@ -1063,6 +1087,7 @@ fn imported_profiles_drop_the_sql_server_tls_exceptions() {
             access: ConnectionAccess {
                 trust_server_certificate: trust,
                 allow_legacy_tls: legacy,
+                allow_unencrypted: true,
                 ..Default::default()
             },
             save_password: false,
@@ -1072,6 +1097,7 @@ fn imported_profiles_drop_the_sql_server_tls_exceptions() {
         let imported = &import_connection_profiles(&portable).unwrap()[0];
         assert!(!imported.access.trust_server_certificate);
         assert!(!imported.access.allow_legacy_tls);
+        assert!(!imported.access.allow_unencrypted);
     }
 }
 

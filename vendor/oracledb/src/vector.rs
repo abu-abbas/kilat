@@ -38,6 +38,11 @@ use crate::read_buffer::ReadBuffer;
 use crate::write_buffer::ToBuf;
 use crate::write_buffer::WriteBuffer;
 
+/// Patched (gpui-like-toad): most elements reserved ahead from a count the
+/// server sent. Larger vectors still grow as their elements are read, but a
+/// bogus count can no longer reserve gigabytes and abort the process.
+const PREALLOCATE_MAX: usize = 1 << 16;
+
 // magic byte and the version constants
 const VECTOR_MAGIC_BYTE: u8 = 0xDB;
 const VECTOR_VERSION_BASE: u8 = 0;
@@ -100,21 +105,24 @@ impl VectorData {
     ) -> Result<Self, Error> {
         match vector_format {
             VectorStorageFormat::Float32 => {
-                let mut values = Vec::with_capacity(num_elements);
+                let mut values =
+                    Vec::with_capacity(num_elements.min(PREALLOCATE_MAX));
                 for _ in 0..num_elements {
                     values.push(f32::from_buf(buf.read_bytes(4)?));
                 }
                 Ok(Self::Float32(values))
             }
             VectorStorageFormat::Float64 => {
-                let mut values = Vec::with_capacity(num_elements);
+                let mut values =
+                    Vec::with_capacity(num_elements.min(PREALLOCATE_MAX));
                 for _ in 0..num_elements {
                     values.push(f64::from_buf(buf.read_bytes(8)?));
                 }
                 Ok(Self::Float64(values))
             }
             VectorStorageFormat::Int8 => {
-                let mut values = Vec::with_capacity(num_elements);
+                let mut values =
+                    Vec::with_capacity(num_elements.min(PREALLOCATE_MAX));
                 for _ in 0..num_elements {
                     values.push(buf.read_i8()?);
                 }
@@ -122,7 +130,8 @@ impl VectorData {
             }
             VectorStorageFormat::Binary => {
                 let byte_count = num_elements / 8;
-                let mut values = Vec::with_capacity(byte_count);
+                let mut values =
+                    Vec::with_capacity(byte_count.min(PREALLOCATE_MAX));
                 for _ in 0..byte_count {
                     values.push(buf.read_u8()?);
                 }
@@ -195,7 +204,8 @@ impl SparseVector {
         vector_format: VectorStorageFormat,
     ) -> Result<Self, Error> {
         let num_sparse_elements = buf.read_u16be()? as usize;
-        let mut indices = Vec::with_capacity(num_sparse_elements);
+        let mut indices =
+            Vec::with_capacity(num_sparse_elements.min(PREALLOCATE_MAX));
         for _ in 0..num_sparse_elements {
             indices.push(buf.read_u32be()? as usize);
         }

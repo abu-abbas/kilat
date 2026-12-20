@@ -434,17 +434,22 @@ impl Workbench {
                     .filter(|_| installed)
                     .map(|u| u.version.to_string());
                 let installing = online.download == Some(ExtensionDownload::Single(id));
+                // Installed before Kilat saved release signatures: it will not
+                // start until it is downloaded again.
+                let unsigned = update.is_none()
+                    && installed
+                    && downloaded.is_some_and(|r| r.signature().is_none());
                 let control = if info.built_in {
                     caption_text("Built in".into(), theme).into_any_element()
                 } else {
                     div()
                         .flex()
                         .gap(px(SPACE_2))
-                        .children(update.is_some().then(|| {
+                        .children((update.is_some() || unsigned).then(|| {
                             Button::new(("ext-update", ix))
                                 .small()
                                 .primary()
-                                .label("Update")
+                                .label(if unsigned { "Reinstall" } else { "Update" })
                                 .disabled(working)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.install_extension_flow(id, cx)

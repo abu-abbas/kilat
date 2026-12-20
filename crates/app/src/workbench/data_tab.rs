@@ -118,6 +118,10 @@ pub(super) struct DataTab {
     pub(super) hidden: HashSet<String>,
     /// Cell edits staged or applied but not yet committed.
     pub(super) edits: Vec<CellEdit>,
+    /// The cell updates the running Apply sent, in order, with the values
+    /// sent: only these become "applied" when it answers. A cell edited
+    /// again while Apply ran keeps its newer value staged.
+    pub(super) sent_edits: Vec<crate::worker::CellUpdate>,
     pub(super) deletes: Vec<String>,
     pub(super) insert_rows: crate::results::InsertRows,
     _page_subs: Vec<Subscription>,
@@ -228,6 +232,7 @@ impl DataTab {
             page_input,
             hidden: HashSet::new(),
             edits: Vec::new(),
+            sent_edits: Vec::new(),
             deletes: Vec::new(),
             insert_rows: Default::default(),
             _page_subs: page_subs,

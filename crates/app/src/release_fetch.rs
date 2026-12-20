@@ -386,8 +386,14 @@ fn install_extension_inner(entry: &IndexEntry) -> Result<store::RemoteInstall, S
     proof
         .verify_file(&temp, release_verify::release_public_key())
         .map_err(|e| format!("verifying {}: {e}", asset.name))?;
-    store::finish_remote_install(&entry.id, &entry.version.to_string(), &asset.name, &temp)
-        .map_err(|e| format!("Could not install {}: {e}", entry.name))
+    store::finish_remote_install(
+        &entry.id,
+        &entry.version.to_string(),
+        &asset.name,
+        &temp,
+        &proof.signature,
+    )
+    .map_err(|e| format!("Could not install {}: {e}", entry.name))
 }
 
 /// The release the app already fetched, shaped for gpui-updater-core: the

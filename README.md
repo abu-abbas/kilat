@@ -34,7 +34,7 @@ How it works:
 - Works with old accounts that only have a **10G password verifier**, which the upstream thin driver refuses (see [vendor/oracledb/PATCHES.md](vendor/oracledb/PATCHES.md)).
 - **Other engines, as extensions** (see above):
   - **SQLite**: pick a database file with Browse. Changes are kept in a transaction until you Commit or Rollback.
-  - **PostgreSQL** and **MySQL/MariaDB**: browse, edit rows, Data Transfer, and **Explain analyze** (the statement runs in a transaction that is always rolled back).
+  - **PostgreSQL** and **MySQL/MariaDB**: browse, edit rows, Data Transfer, and **Explain analyze** (the statement runs in a transaction that is always rolled back). A server on another machine must offer TLS with a valid certificate; **Trust server certificate** (self-signed) and **Allow unencrypted connection** relax that per connection.
   - **SQL Server**: browse every database of a server, each data tab bound to its own database; read-only grid for now. Old servers may need the **Allow legacy TLS** option.
   - **Redis** and **MailHog** under Developer Tools, with an optional local server started by the extension.
   - **Dry-run** for Oracle: runs one `UPDATE` or `DELETE` without committing and shows the rows it would change, with an undo script and an Export .sql. See [docs/dry-run.md](docs/dry-run.md).

@@ -102,9 +102,14 @@ impl Workbench {
         if !caps.sysdba {
             form.access.sysdba = false;
         }
-        if !caps.databases {
+        if !form.kind.tls_options() {
             form.access.trust_server_certificate = false;
+        }
+        if !caps.databases {
             form.access.allow_legacy_tls = false;
+        }
+        if !form.kind.plaintext_option() {
+            form.access.allow_unencrypted = false;
         }
         form.form_notice = None;
         cx.notify();
