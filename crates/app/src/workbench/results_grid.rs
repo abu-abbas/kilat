@@ -33,13 +33,6 @@ impl ResultsGrid {
     }
 }
 
-impl IntoElement for ResultsGrid {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for ResultsGrid {
     type RequestLayoutState = ();
     type PrepaintState = ();

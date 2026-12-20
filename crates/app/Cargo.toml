@@ -13,7 +13,7 @@ ora-driver = { path = "../ora-driver" }
 devtools = { path = "../devtools" }
 # `syntect` enables SQL syntax highlighting in the editor with a small
 # footprint (no Tree-sitter grammars bundled).
-gpui-kit = { version = "0.9.1", features = ["syntect"] }
+gpui-kit = { version = "0.13.0", features = ["syntect"] }
 # GPUI assets must travel with standalone apps, including debug previews.
 rust-embed = { version = "8", features = ["debug-embed"] }
 # Types of the editor's completion hook (`CompletionProvider`), which
@@ -60,5 +60,5 @@ winresource = "0.1"
 # The worker tests use the SQLite driver directly; the app itself only loads it as an extension.
 sqlite-driver = { path = "../sqlite-driver" }
 # Headless GPUI windows for Workbench tests (`#[gpui_kit::test]`).
-gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.16", features = ["test-support"] }
 

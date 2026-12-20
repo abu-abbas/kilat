@@ -103,18 +103,18 @@ pub(crate) fn show_then(cx: &mut App, open_main: fn(&mut App)) {
         app_id: Some("kilat".into()),
         ..Default::default()
     };
-    let opened = gpui_kit::open_window(options, cx, |window, cx| {
+    let opened = gpui_kit::open_window(options, cx, move |window, cx| {
         crate::theme::apply_preference(pref, window, cx);
         cx.new(|_| Splash)
     });
-    let Ok((handle, _)) = opened else {
-        open_main(cx);
-        return;
-    };
-    cx.background_executor()
-        .spawn(async { play_lightning_sound() })
-        .detach();
     cx.spawn(async move |cx| {
+        let Ok((handle, _)) = opened.await else {
+            cx.update(open_main);
+            return;
+        };
+        cx.background_executor()
+            .spawn(async { play_lightning_sound() })
+            .detach();
         cx.background_executor().timer(SPLASH_TIME).await;
         cx.update(|cx| {
             // Open the main window first so the app never has zero windows.
