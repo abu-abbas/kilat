@@ -25,9 +25,11 @@ pub fn now_unix_secs() -> u64 {
 /// Prepend `sql` to the history, dropping any older identical entry and
 /// capping the list at [`MAX_HISTORY_ENTRIES`]. A re-run statement keeps
 /// its favorite flag when it was already in the list. Empty statements
-/// are ignored.
+/// are ignored. Passwords in it (`IDENTIFIED BY`, `PASSWORD '...'`) are
+/// kept as `***`: the history is a plain file, and favorites sync.
 pub fn record_history(entries: &mut Vec<HistoryEntry>, sql: &str, now: u64) {
-    let sql = sql.trim();
+    let masked = crate::redact::mask_sql_passwords(sql.trim());
+    let sql = masked.as_str();
     if sql.is_empty() {
         return;
     }

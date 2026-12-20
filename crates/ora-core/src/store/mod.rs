@@ -107,5 +107,14 @@ fn read_json_file(path: &Path) -> Option<Json> {
 
 fn write_json_file(dir: &Path, file: &str, value: &Json) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
-    fs::write(dir.join(file), to_json(value))
+    let path = dir.join(file);
+    fs::write(&path, to_json(value))?;
+    // Settings and history are the user's alone (statements can hold
+    // data), not readable by other accounts on the machine.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
 }
