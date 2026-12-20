@@ -10,6 +10,11 @@
 //! statement that writes starts a transaction. MySQL rolls back only the
 //! failed statement, so no savepoints are needed. DDL commits on its own
 //! (as it does in every MySQL session).
+//!
+//! The server says when its transaction ends (session tracking of the
+//! transaction state), so a `COMMIT`, `ROLLBACK` or anything that commits
+//! implicitly, typed in the editor, is seen: the next write opens a new
+//! transaction instead of running in autocommit.
 
 mod catalog;
 mod conv;
@@ -21,6 +26,7 @@ use std::time::{Duration, Instant};
 
 use mysql::consts::CapabilityFlags;
 use mysql::prelude::Queryable;
+use mysql::session_state_change::SessionStateChange;
 use mysql::{Conn, OptsBuilder, Params, QueryResult, Value as My};
 use ora_core::dialect::{rewrite_binds, BindStyle};
 use ora_core::model::parse_easy_connect;
@@ -40,6 +46,9 @@ pub struct MysqlClient {
     in_tx: bool,
     /// The server is MariaDB (a few catalog columns differ).
     mariadb: bool,
+    /// The server reports its transaction state after each statement
+    /// (`session_track_transaction_info`), so `in_tx` follows it.
+    tracks_tx: bool,
     /// Primary keys read so far, by (schema, table).
     keys: HashMap<(String, String), rowkey::RowKey>,
 }
@@ -100,6 +109,27 @@ impl MysqlClient {
         Ok(())
     }
 
+    /// Bring `in_tx` in line with the server after a statement that may
+    /// have started or ended the transaction (`sql` is what ran).
+    fn sync_tx(&mut self, sql: &str) {
+        if self.tracks_tx {
+            let Some(conn) = self.conn.as_ref() else {
+                return;
+            };
+            let Ok(changes) = conn.session_state_changes() else {
+                return;
+            };
+            for info in changes {
+                if let Ok(SessionStateChange::TransactionState(state)) = info.decode() {
+                    // First character: `T` explicit, `I` implicit, `_` none.
+                    self.in_tx = !matches!(state.as_bytes().first(), Some(b'_') | None);
+                }
+            }
+        } else if ends_transaction(sql) {
+            self.in_tx = false;
+        }
+    }
+
     /// Run `sql` (with `?` binds, if any) and collect its first result.
     fn run(&mut self, sql: &str, binds: &[String], limits: FetchLimits) -> Result<Rows, DbError> {
         let started = Instant::now();
@@ -150,7 +180,30 @@ impl MysqlClient {
                 row.map_err(db_err)?;
             }
         }
+        drop(res);
+        self.sync_tx(sql);
         Ok(total)
+    }
+}
+
+/// Statements that end the open transaction (explicitly, or by MySQL's
+/// implicit commit), for servers that do not report their transaction
+/// state. `ROLLBACK TO SAVEPOINT` keeps it open.
+fn ends_transaction(sql: &str) -> bool {
+    let words: Vec<String> = clean_statement(sql)
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|w| !w.is_empty())
+        .take(2)
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let first = words.first().map_or("", String::as_str);
+    let second = words.get(1).map_or("", String::as_str);
+    match first {
+        "rollback" => second != "to",
+        "commit" | "create" | "alter" | "drop" | "truncate" | "rename" | "grant" | "revoke"
+        | "lock" | "unlock" | "flush" | "analyze" | "optimize" | "repair" | "install"
+        | "uninstall" => true,
+        _ => false,
     }
 }
 
@@ -216,7 +269,9 @@ impl DbClient for MysqlClient {
                 .pass(Some(password.to_string()))
                 .prefer_socket(false)
                 .tcp_connect_timeout(Some(Duration::from_secs(15)))
-                .additional_capabilities(CapabilityFlags::CLIENT_FOUND_ROWS)
+                .additional_capabilities(
+                    CapabilityFlags::CLIENT_FOUND_ROWS | CapabilityFlags::CLIENT_SESSION_TRACK,
+                )
                 .ssl_opts(tls.then(tls::options));
             if !database.is_empty() {
                 opts = opts.db_name(Some(database.clone()));
@@ -247,6 +302,11 @@ impl DbClient for MysqlClient {
                 format!("MySQL {version}")
             },
         };
+        // Old servers without the tracker fall back to reading the
+        // statement ([`ends_transaction`]).
+        self.tracks_tx = conn
+            .query_drop("SET SESSION session_track_transaction_info = 'STATE'")
+            .is_ok();
         self.conn = Some(conn);
         self.in_tx = false;
         self.keys.clear();
@@ -410,10 +470,6 @@ impl DbClient for MysqlClient {
         // A script may change keys: read them again afterwards.
         self.keys.clear();
         let sql = clean_statement(sql);
-        let ddl = matches!(
-            first_word(sql).as_str(),
-            "create" | "alter" | "drop" | "truncate" | "rename"
-        );
         self.begin_if_needed()?;
         let conn = self.conn()?;
         let mut res = conn.query_iter(sql).map_err(db_err)?;
@@ -425,10 +481,8 @@ impl DbClient for MysqlClient {
             }
         }
         drop(res);
-        if ddl {
-            // DDL committed whatever was pending.
-            self.in_tx = false;
-        }
+        // COMMIT, ROLLBACK and DDL (which commits) end the transaction.
+        self.sync_tx(sql);
         Ok(total)
     }
 

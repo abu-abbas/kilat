@@ -347,3 +347,45 @@ fn explain_analyze_runs_and_always_rolls_back() {
     db.execute("DROP TABLE kt_ea").unwrap();
     db.commit().unwrap();
 }
+
+/// `COMMIT` typed in the editor ends the transaction cleanly: no error,
+/// and the next write opens a new one, so Rollback still undoes it.
+#[test]
+fn commit_typed_in_the_editor_keeps_later_writes_pending() {
+    let Some(mut db) = connect() else {
+        eprintln!("KILAT_TEST_POSTGRES not set: skipped");
+        return;
+    };
+    let Some(mut other) = connect() else { return };
+    let count = |db: &mut PostgresClient| {
+        db.query("SELECT count(*) FROM kt_tx", FetchLimits::grid())
+            .unwrap()
+            .rows[0][0]
+            .display()
+    };
+    db.execute("DROP TABLE IF EXISTS kt_tx").unwrap();
+    db.execute("CREATE TABLE kt_tx (id int PRIMARY KEY)")
+        .unwrap();
+    db.commit().unwrap();
+    for end in [
+        "COMMIT",
+        "end;",
+        "ROLLBACK",
+        "INSERT INTO kt_tx VALUES (5); COMMIT",
+    ] {
+        db.execute("DELETE FROM kt_tx").unwrap();
+        db.commit().unwrap();
+        db.execute("INSERT INTO kt_tx VALUES (1)").unwrap();
+        db.execute(end).unwrap_or_else(|e| panic!("{end}: {e}"));
+        db.execute("INSERT INTO kt_tx VALUES (2)").unwrap();
+        db.rollback().unwrap();
+        let expect = match end {
+            "ROLLBACK" => "0",
+            "INSERT INTO kt_tx VALUES (5); COMMIT" => "2",
+            _ => "1",
+        };
+        assert_eq!(count(&mut other), expect, "after {end}");
+    }
+    db.execute("DROP TABLE kt_tx").unwrap();
+    db.commit().unwrap();
+}

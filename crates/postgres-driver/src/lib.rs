@@ -83,10 +83,16 @@ impl PostgresClient {
         };
         client.batch_execute(&open).map_err(db_err)?;
         match f(client) {
-            Ok(value) => {
-                client.batch_execute(&close_ok).map_err(db_err)?;
-                Ok(value)
-            }
+            Ok(value) => match client.batch_execute(&close_ok) {
+                Ok(()) => Ok(value),
+                // The statements ended the transaction themselves (a script
+                // with COMMIT in it): nothing is pending any more.
+                Err(e) if in_tx && no_transaction(&e) => {
+                    self.in_tx = false;
+                    Ok(value)
+                }
+                Err(e) => Err(db_err(e)),
+            },
             Err(err) => {
                 let _ = client.batch_execute(&close_err);
                 Err(db_err(err))
@@ -187,6 +193,31 @@ impl PostgresClient {
         let messages = self.guarded(|c| c.simple_query(sql))?;
         Ok(simple_result(messages, limits, started))
     }
+}
+
+/// A single statement that ends the transaction (COMMIT, END, ROLLBACK,
+/// ABORT). `ROLLBACK TO SAVEPOINT` keeps it open and runs like any
+/// statement.
+fn ends_transaction(sql: &str) -> bool {
+    let words: Vec<String> = sql
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|w| !w.is_empty())
+        .take(2)
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let first = first_word(sql);
+    let second = words.get(1).map_or("", String::as_str);
+    let single = !sql.trim_end().trim_end_matches(';').contains(';');
+    match first.as_str() {
+        "commit" | "end" | "abort" => single,
+        "rollback" => single && second != "to",
+        _ => false,
+    }
+}
+
+/// SQLSTATE 25P01: the statement needs a transaction and none is open.
+fn no_transaction(err: &postgres::Error) -> bool {
+    err.code() == Some(&postgres::error::SqlState::NO_ACTIVE_SQL_TRANSACTION)
 }
 
 enum CursorError {
@@ -503,6 +534,14 @@ impl DbClient for PostgresClient {
         // A script may change keys: read them again afterwards.
         self.keys.clear();
         let sql = clean_statement(sql);
+        // COMMIT / ROLLBACK typed in the editor end the session's
+        // transaction: run them as Commit and Rollback do, not inside the
+        // savepoint every other statement gets.
+        if ends_transaction(sql) {
+            self.client()?.batch_execute(sql).map_err(db_err)?;
+            self.in_tx = false;
+            return Ok(0);
+        }
         // Statements without binds may be several commands (a script).
         let messages = self.guarded_write(|c| c.simple_query(sql))?;
         Ok(messages
