@@ -137,6 +137,10 @@ const DANGEROUS: &[&str] = &[
     "ACL",
     "SCRIPT",
     "FUNCTION",
+    // A script can run any of the commands above (EVAL "redis.call('FLUSHALL')").
+    "EVAL",
+    "EVALSHA",
+    "FCALL",
 ];
 
 const READ: &[&str] = &[
@@ -245,7 +249,17 @@ pub fn classify(name: &str) -> CommandClass {
 /// Why the console refuses `args` on an instance, or `None` when it may run.
 pub fn refusal(args: &[Vec<u8>], allow_dangerous: bool, read_only: bool) -> Option<String> {
     let name = String::from_utf8_lossy(args.first()?).to_ascii_uppercase();
-    match classify(&name) {
+    let sub = args
+        .get(1)
+        .map(|a| String::from_utf8_lossy(a).to_ascii_uppercase())
+        .unwrap_or_default();
+    // Read commands whose RESET / PURGE subcommand changes the server.
+    let class = match (classify(&name), name.as_str(), sub.as_str()) {
+        (CommandClass::Read, "SLOWLOG" | "LATENCY", "RESET")
+        | (CommandClass::Read, "MEMORY", "PURGE") => CommandClass::Write,
+        (class, ..) => class,
+    };
+    match class {
         CommandClass::Unsupported if name == "SELECT" => {
             Some("Use the database dropdown to switch databases.".into())
         }
@@ -297,5 +311,34 @@ mod tests {
         assert!(refusal(&args("get k"), false, true).is_none());
         assert!(refusal(&args("set k v"), false, true).is_some());
         assert!(refusal(&args("set k v"), false, false).is_none());
+    }
+
+    #[test]
+    fn scripts_count_as_dangerous() {
+        let args = |l: &str| split_args(l).unwrap();
+        for line in [
+            r#"EVAL "return redis.call('FLUSHALL')" 0"#,
+            "evalsha abc 0",
+            "FCALL wipe 0",
+        ] {
+            assert!(refusal(&args(line), false, false).is_some(), "{line}");
+            assert!(refusal(&args(line), true, true).is_some(), "{line} on PROD");
+            assert!(
+                refusal(&args(line), true, false).is_none(),
+                "{line} allowed"
+            );
+        }
+        // EVAL_RO cannot write, so it needs no "Allow dangerous commands".
+        assert!(refusal(&args("EVAL_RO x 0"), false, false).is_none());
+    }
+
+    #[test]
+    fn resets_are_writes_on_a_read_only_instance() {
+        let args = |l: &str| split_args(l).unwrap();
+        assert!(refusal(&args("SLOWLOG GET"), false, true).is_none());
+        assert!(refusal(&args("SLOWLOG RESET"), false, true).is_some());
+        assert!(refusal(&args("latency reset"), false, true).is_some());
+        assert!(refusal(&args("MEMORY PURGE"), false, true).is_some());
+        assert!(refusal(&args("MEMORY USAGE k"), false, true).is_none());
     }
 }

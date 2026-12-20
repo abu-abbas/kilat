@@ -133,6 +133,29 @@ fn pct(s: &str) -> String {
     out
 }
 
+/// Whether `host` is a host name or an IP address and nothing else: it is
+/// put into a URL, where `/`, `?`, `#` or `@` would change the port,
+/// database, options or user the connection uses.
+pub fn valid_host(host: &str) -> bool {
+    let h = host.trim();
+    let bare = h
+        .strip_prefix('[')
+        .and_then(|r| r.strip_suffix(']'))
+        .unwrap_or(h);
+    if bare.parse::<std::net::IpAddr>().is_ok() {
+        return true;
+    }
+    !h.is_empty()
+        && h.len() <= 253
+        && h.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && label
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        })
+}
+
 fn url(target: &RedisTarget, db: u32) -> String {
     let scheme = if target.tls { "rediss" } else { "redis" };
     let auth = match (&target.password, target.username.trim()) {
@@ -152,6 +175,12 @@ impl RedisSession {
     /// Connect (5 s timeout) and select `db`. Replies are given 30 s, so a
     /// blocking command typed in the console cannot hang the worker.
     pub fn connect(target: &RedisTarget, db: u32) -> Result<(Self, ServerInfo), String> {
+        if !valid_host(&target.host) {
+            return Err(format!(
+                "'{}' is not a host name or IP address.",
+                target.host.trim()
+            ));
+        }
         if target.tls {
             crate::ensure_crypto_provider();
         }
@@ -677,6 +706,31 @@ mod tests {
         t.password = None;
         t.username.clear();
         assert_eq!(url(&t, 0), "rediss://[::1]:6379/0");
+    }
+
+    #[test]
+    fn hosts_cannot_reshape_the_url() {
+        for host in [
+            "127.0.0.1",
+            "redis.example.com",
+            "my_host",
+            "::1",
+            "[::1]",
+            "fe80::1",
+        ] {
+            assert!(valid_host(host), "{host}");
+        }
+        for host in [
+            "",
+            "127.0.0.1/5?",
+            "evil@127.0.0.1",
+            "a b",
+            "h#x",
+            "h:6380",
+            "h..x",
+        ] {
+            assert!(!valid_host(host), "{host}");
+        }
     }
 
     #[test]
