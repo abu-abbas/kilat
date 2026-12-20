@@ -130,6 +130,47 @@ impl MysqlClient {
         }
     }
 
+    /// Refuse a change to a table without a primary key or usable unique
+    /// index when its key (every comparable column) matches rows that
+    /// differ in a column the key leaves out (TEXT, BLOB, ...): `LIMIT 1`
+    /// could change the wrong one. Rows equal in every column are one
+    /// value, so changing any of them is right.
+    fn refuse_ambiguous(
+        &mut self,
+        key: &rowkey::RowKey,
+        owner: &str,
+        table: &str,
+        cond: &str,
+        binds: &[String],
+    ) -> Result<(), DbError> {
+        if !key.all_columns || key.others.is_empty() {
+            return Ok(());
+        }
+        let d = self.dialect();
+        let target = d.table_ref(owner, table);
+        let others: Vec<String> = key.others.iter().map(|c| d.quote_ident(c)).collect();
+        let sql = format!(
+            "SELECT COUNT(*) FROM (SELECT DISTINCT {} FROM {target} WHERE {cond} LIMIT 2) t",
+            others.join(", ")
+        );
+        let values: Vec<My> = binds
+            .iter()
+            .map(|b| My::Bytes(b.clone().into_bytes()))
+            .collect();
+        let n: Option<u64> = self
+            .conn()?
+            .exec_first(sql, Params::Positional(values))
+            .map_err(db_err)?;
+        if n.unwrap_or(0) > 1 {
+            return Err(DbError::new(
+                "This row cannot be told apart from another one: the table has no primary \
+                 key, and the rows differ only in columns that cannot identify a row (TEXT, \
+                 BLOB, JSON, FLOAT, ...). Add a primary key, or change it with a SQL statement.",
+            ));
+        }
+        Ok(())
+    }
+
     /// Run `sql` (with `?` binds, if any) and collect its first result.
     fn run(&mut self, sql: &str, binds: &[String], limits: FetchLimits) -> Result<Rows, DbError> {
         let started = Instant::now();
@@ -458,6 +499,7 @@ impl DbClient for MysqlClient {
         let Some((cond, mut binds)) = rowkey::matches(rowid, &key.columns) else {
             return Err(DbError::new("This table has no key to find the row by"));
         };
+        self.refuse_ambiguous(&key, owner, table, &cond, &binds)?;
         let one = key.limit_one();
         let d = self.dialect();
         let (target, column) = (d.table_ref(owner, table), d.quote_ident(column));
@@ -482,6 +524,7 @@ impl DbClient for MysqlClient {
         let Some((cond, binds)) = rowkey::matches(rowid, &key.columns) else {
             return Err(DbError::new("This table has no key to find the row by"));
         };
+        self.refuse_ambiguous(&key, owner, table, &cond, &binds)?;
         let d = self.dialect();
         let sql = format!(
             "DELETE FROM {} WHERE {cond}{}",

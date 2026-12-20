@@ -365,8 +365,9 @@ fn index_script(db: &mut MysqlClient, schema: &str, name: &str) -> Result<Option
     }))
 }
 
-/// The key of a table: its primary key, or else every column that can be
-/// compared exactly (not LOBs, floating point or bit fields).
+/// The key of a table: its primary key, else a unique index on NOT NULL
+/// columns, else every column that can be compared exactly (not LOBs,
+/// floating point or bit fields).
 pub(crate) fn primary_key(
     db: &mut MysqlClient,
     schema: &str,
@@ -389,26 +390,105 @@ pub(crate) fn primary_key(
                 .iter()
                 .map(|r| KeyColumn::new(&col(r, 0), &col(r, 1)))
                 .collect(),
-            all_columns: false,
+            ..Default::default()
+        });
+    }
+    // A unique index finds one row as well as a primary key, when none of
+    // its columns can be NULL (NULLs repeat) and none is a prefix or an
+    // expression (those do not compare whole values).
+    let rows = db.text_rows(&format!(
+        "SELECT s.index_name, s.column_name, c.data_type, c.is_nullable, \
+                s.sub_part IS NOT NULL \
+         FROM information_schema.statistics s \
+         LEFT JOIN information_schema.columns c \
+           ON c.table_schema = s.table_schema AND c.table_name = s.table_name \
+          AND c.column_name = s.column_name \
+         WHERE s.table_schema = {} AND s.table_name = {} AND s.non_unique = 0 \
+         ORDER BY s.index_name, s.seq_in_index",
+        lit(schema),
+        lit(table)
+    ))?;
+    if let Some(columns) = unique_not_null_key(&rows) {
+        return Ok(RowKey {
+            columns,
+            ..Default::default()
         });
     }
     let rows = db.text_rows(&format!(
-        "SELECT column_name, data_type FROM information_schema.columns \
+        "SELECT column_name, data_type, extra FROM information_schema.columns \
          WHERE table_schema = {} AND table_name = {} \
-           AND data_type NOT IN ('tinyblob','blob','mediumblob','longblob','tinytext','text', \
-               'mediumtext','longtext','json','geometry','point','linestring','polygon', \
-               'multipoint','multilinestring','multipolygon','geometrycollection', \
-               'float','double','bit') \
-           AND (extra NOT LIKE '%GENERATED%' OR extra LIKE '%DEFAULT_GENERATED%') \
          ORDER BY ordinal_position",
         lit(schema),
         lit(table)
     ))?;
+    let (exact, others): (Vec<&Row>, Vec<&Row>) = rows
+        .iter()
+        .partition(|r| compares_exactly(&col(r, 1), &col(r, 2)));
     Ok(RowKey {
-        columns: rows
+        columns: exact
             .iter()
             .map(|r| KeyColumn::new(&col(r, 0), &col(r, 1)))
             .collect(),
+        others: others.iter().map(|r| col(r, 0)).collect(),
         all_columns: true,
     })
+}
+
+/// The first unique index whose columns are all whole NOT NULL columns.
+/// `rows` are (index, column, data type, nullable, prefix) ordered by index.
+fn unique_not_null_key(rows: &[Row]) -> Option<Vec<KeyColumn>> {
+    let mut start = 0;
+    while start < rows.len() {
+        let index = col(&rows[start], 0);
+        let end = rows[start..]
+            .iter()
+            .position(|r| col(r, 0) != index)
+            .map_or(rows.len(), |n| start + n);
+        let parts = &rows[start..end];
+        let usable = parts.iter().all(|r| {
+            r.get(1).is_some_and(Option::is_some)
+                && col(r, 3).eq_ignore_ascii_case("NO")
+                && col(r, 4) == "0"
+        });
+        if usable {
+            return Some(
+                parts
+                    .iter()
+                    .map(|r| KeyColumn::new(&col(r, 1), &col(r, 2)))
+                    .collect(),
+            );
+        }
+        start = end;
+    }
+    None
+}
+
+/// Whether a column of this type compares exactly, so it can be part of a
+/// key built from every column.
+fn compares_exactly(data_type: &str, extra: &str) -> bool {
+    let generated = extra.contains("GENERATED") && !extra.contains("DEFAULT_GENERATED");
+    !generated
+        && !matches!(
+            data_type.to_ascii_lowercase().as_str(),
+            "tinyblob"
+                | "blob"
+                | "mediumblob"
+                | "longblob"
+                | "tinytext"
+                | "text"
+                | "mediumtext"
+                | "longtext"
+                | "json"
+                | "geometry"
+                | "point"
+                | "linestring"
+                | "polygon"
+                | "multipoint"
+                | "multilinestring"
+                | "multipolygon"
+                | "geometrycollection"
+                | "float"
+                | "double"
+                | "bit"
+        )
 }

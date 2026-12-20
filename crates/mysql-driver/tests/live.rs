@@ -457,3 +457,81 @@ fn commit_typed_in_the_editor_keeps_later_writes_pending() {
     db.execute("DROP TABLE kt_tx").unwrap();
     db.commit().unwrap();
 }
+
+/// A table without a primary key: rows that differ only in a column the
+/// key leaves out (TEXT) cannot be told apart, so a change is refused
+/// instead of touching the wrong row. A unique NOT NULL index serves as
+/// the key.
+#[test]
+fn tables_without_a_primary_key_never_change_the_wrong_row() {
+    let Some(mut db) = connect() else {
+        eprintln!("KILAT_TEST_MYSQL not set: skipped");
+        return;
+    };
+    let schema = db
+        .query("SELECT DATABASE()", FetchLimits::grid())
+        .unwrap()
+        .rows[0][0]
+        .display();
+    let page = || TablePage {
+        rowid: true,
+        ..Default::default()
+    };
+    let notes = |db: &mut MysqlClient, table: &str| {
+        db.query(
+            &format!("SELECT note FROM {table} ORDER BY note"),
+            FetchLimits::grid(),
+        )
+        .unwrap()
+        .rows
+        .iter()
+        .map(|r| r[0].display())
+        .collect::<Vec<_>>()
+    };
+    for sql in [
+        "DROP TABLE IF EXISTS kt_nopk",
+        "DROP TABLE IF EXISTS kt_uniq",
+        "CREATE TABLE kt_nopk (grp INT, note TEXT)",
+        "INSERT INTO kt_nopk VALUES (1, 'keep me'), (1, 'delete me'), (2, 'only')",
+        "CREATE TABLE kt_uniq (code VARCHAR(10) NOT NULL, note TEXT, UNIQUE KEY (code))",
+        "INSERT INTO kt_uniq VALUES ('a', 'x'), ('b', 'x')",
+    ] {
+        db.execute(sql).unwrap();
+    }
+    db.commit().unwrap();
+
+    let rows = db
+        .query_table(&schema, "kt_nopk", &TableFilter::default(), page())
+        .unwrap()
+        .rows;
+    let twin = rows.iter().find(|r| text(&r[2]) == "delete me").unwrap();
+    let err = db
+        .delete_grid_row(&schema, "kt_nopk", &text(&twin[0]))
+        .unwrap_err();
+    assert!(err.to_string().contains("cannot be told apart"), "{err}");
+    assert!(db
+        .update_cell(&schema, "kt_nopk", "note", &text(&twin[0]), Some("x"))
+        .is_err());
+    // A row whose key is unique can still change.
+    let only = rows.iter().find(|r| text(&r[2]) == "only").unwrap();
+    db.delete_grid_row(&schema, "kt_nopk", &text(&only[0]))
+        .unwrap();
+    db.commit().unwrap();
+    assert_eq!(notes(&mut db, "kt_nopk"), ["delete me", "keep me"]);
+
+    // Unique NOT NULL index: the row id is the index value.
+    let rows = db
+        .query_table(&schema, "kt_uniq", &TableFilter::default(), page())
+        .unwrap()
+        .rows;
+    let b = rows.iter().find(|r| text(&r[1]) == "b").unwrap();
+    assert_eq!(text(&b[0]), "[\"b\"]");
+    db.update_cell(&schema, "kt_uniq", "note", &text(&b[0]), Some("y"))
+        .unwrap();
+    db.commit().unwrap();
+    assert_eq!(notes(&mut db, "kt_uniq"), ["x", "y"]);
+
+    db.execute("DROP TABLE kt_nopk").unwrap();
+    db.execute("DROP TABLE kt_uniq").unwrap();
+    db.commit().unwrap();
+}

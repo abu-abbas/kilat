@@ -2,9 +2,11 @@
 //!
 //! MySQL has no physical row id. The id of a row is the JSON array of its
 //! primary key values as text (`["1","a"]`), which stays valid after the
-//! row is updated. A table without a primary key is found by all its
-//! columns that compare exactly (see [`RowKey`]); with none of those it
-//! gets no id and is read-only.
+//! row is updated. A table without a primary key uses a unique index on
+//! NOT NULL columns, else all its columns that compare exactly (see
+//! [`RowKey`]); with none of those it gets no id and is read-only. Rows
+//! that share such a key but differ in another column are never changed
+//! from the grid.
 
 use ora_core::store::{parse_json, Json};
 
@@ -19,6 +21,11 @@ pub(crate) struct RowKey {
     /// them (`LIMIT 1`), and a changed value makes the id stale until the
     /// next refresh.
     pub all_columns: bool,
+    /// With `all_columns`: the columns that could not be part of the key
+    /// (LOBs, floating point, ...). Two rows with the same key may still
+    /// differ in them, and a change that would pick one of such rows is
+    /// refused.
+    pub others: Vec<String>,
 }
 
 impl RowKey {
