@@ -157,8 +157,10 @@ pub(crate) fn open(cx: &mut App) {
         app_id: Some("kilat".into()),
         ..Default::default()
     };
-    match gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| About)) {
-        Ok((handle, _)) => cx.set_global(AboutWindow(handle)),
+    let opened = gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| About));
+    cx.spawn(async move |cx| match opened.await {
+        Ok((handle, _)) => cx.update(|cx| cx.set_global(AboutWindow(handle))),
         Err(err) => eprintln!("error: failed to open About window: {err:#}"),
-    }
+    })
+    .detach();
 }

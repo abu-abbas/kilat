@@ -271,7 +271,8 @@ fn open_main_window(cx: &mut App) {
     }
     // `gpui_kit::open_window` wraps the content in a Root, which owns the
     // tooltip layer; with a bare `cx.open_window` no tooltip ever shows.
-    if let Err(err) = gpui_kit::open_window(options, cx, |window, cx| {
+    // Opening is asynchronous; the builder runs later, so it owns `pref`.
+    let opened = gpui_kit::open_window(options, cx, move |window, cx| {
         // Remember the platform's default UI font before the Root applies
         // the theme font over it.
         theme::remember_ui_font(window.text_style().font_family);
@@ -289,9 +290,13 @@ fn open_main_window(cx: &mut App) {
             });
         }
         view
-    }) {
-        eprintln!("error: failed to open window: {err:#}");
-    }
+    });
+    cx.spawn(async move |_| {
+        if let Err(err) = opened.await {
+            eprintln!("error: failed to open window: {err:#}");
+        }
+    })
+    .detach();
 }
 
 /// Install the bundled JetBrains Mono faces into the text system. Failure
