@@ -1,5 +1,12 @@
 # PostgreSQL extension release notes
 
+## 1.0.4 · Unreleased
+
+Minimum Kilat version `0.1.80` (the first Kilat with **Trust server certificate** and **Allow unencrypted connection** for PostgreSQL).
+
+- A server on another machine must offer TLS with a certificate the operating system trusts, so the password cannot be read by a machine in the middle. Turn on **Trust server certificate** for a self-signed server you know, or **Allow unencrypted connection** for a server without TLS on a network you trust. A server on this computer (localhost) works as before.
+- `COMMIT` or `ROLLBACK` typed in the editor now ends the transaction cleanly instead of failing on Kilat's savepoint and blocking the next writes.
+
 ## [1.0.3](https://github.com/abu-abbas/kilat/releases/tag/ext-postgres-1.0.3) · 2026-12-09
 
 Minimum Kilat version `0.1.55`.

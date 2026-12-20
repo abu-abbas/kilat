@@ -1,5 +1,12 @@
 # Redis extension release notes
 
+## 1.0.3 · Unreleased
+
+Minimum Kilat version `0.1.65`.
+
+- `EVAL`, `EVALSHA` and `FCALL` in the console need **Allow dangerous commands**, since a script can run `FLUSHALL` or `CONFIG`. `SLOWLOG RESET`, `LATENCY RESET` and `MEMORY PURGE` are refused on a read-only (PROD) instance.
+- A host that is not a host name or IP address is refused instead of changing the port or database the connection uses.
+
 ## [1.0.2](https://github.com/abu-abbas/kilat/releases/tag/ext-redis-1.0.2) · 2026-12-09
 
 Minimum Kilat version `0.1.65`.

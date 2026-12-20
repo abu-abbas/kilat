@@ -1,5 +1,13 @@
 # MySQL extension release notes
 
+## 1.0.6 · Unreleased
+
+Minimum Kilat version `0.1.80` (the first Kilat with **Trust server certificate** and **Allow unencrypted connection** for MySQL).
+
+- A server on another machine must offer TLS with a certificate the operating system trusts, and is never retried unencrypted on its own. Turn on **Trust server certificate** for a self-signed server you know, or **Allow unencrypted connection** for a server without TLS on a network you trust. A server on this computer (localhost) works as before.
+- After `COMMIT`, `ROLLBACK` or DDL typed in the editor, the next change waits for Commit again. Before, it was saved at once and Rollback could not undo it.
+- In a table without a primary key, the grid uses a unique index on NOT NULL columns as the key, and refuses to change a row it cannot tell apart from another one (rows that differ only in TEXT, BLOB or JSON columns) instead of changing the wrong one.
+
 ## [1.0.5](https://github.com/abu-abbas/kilat/releases/tag/ext-mysql-1.0.5) · 2026-12-09
 
 Minimum Kilat version `0.1.55`.
