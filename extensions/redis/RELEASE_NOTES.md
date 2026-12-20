@@ -1,6 +1,6 @@
 # Redis extension release notes
 
-## 1.0.3 · Unreleased
+## [1.0.3](https://github.com/abu-abbas/kilat/releases/tag/ext-redis-1.0.3) · 2026-12-20
 
 Minimum Kilat version `0.1.65`.
 

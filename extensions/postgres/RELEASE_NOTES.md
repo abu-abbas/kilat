@@ -1,6 +1,6 @@
 # PostgreSQL extension release notes
 
-## 1.0.4 · Unreleased
+## [1.0.4](https://github.com/abu-abbas/kilat/releases/tag/ext-postgres-1.0.4) · 2026-12-20
 
 Minimum Kilat version `0.1.80` (the first Kilat with **Trust server certificate** and **Allow unencrypted connection** for PostgreSQL).
 

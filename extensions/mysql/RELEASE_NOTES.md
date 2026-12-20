@@ -1,6 +1,6 @@
 # MySQL extension release notes
 
-## 1.0.6 · Unreleased
+## [1.0.6](https://github.com/abu-abbas/kilat/releases/tag/ext-mysql-1.0.6) · 2026-12-20
 
 Minimum Kilat version `0.1.80` (the first Kilat with **Trust server certificate** and **Allow unencrypted connection** for MySQL).
 
