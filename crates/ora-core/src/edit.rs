@@ -108,6 +108,20 @@ pub fn insert_row_sql(
     table: &str,
     fields: &[(String, String)],
 ) -> Option<BoundQuery> {
+    insert_row_sql_in(dialect, None, owner, table, fields)
+}
+
+/// Like [`insert_row_sql`] for a table of `database` (`None` = the
+/// session's own), named in the statement where the engine reaches other
+/// databases from one session (SQL Server), so the row cannot land in the
+/// database the session happens to be in.
+pub fn insert_row_sql_in(
+    dialect: &dyn Dialect,
+    database: Option<&str>,
+    owner: &str,
+    table: &str,
+    fields: &[(String, String)],
+) -> Option<BoundQuery> {
     if fields.is_empty() {
         return None;
     }
@@ -123,7 +137,7 @@ pub fn insert_row_sql(
     Some(BoundQuery {
         sql: format!(
             "INSERT INTO {} ({columns}) VALUES ({params})",
-            dialect.table_ref(owner, table)
+            dialect.table_ref_in(database, owner, table)
         ),
         binds: fields.iter().map(|(_, v)| v.clone()).collect(),
     })
@@ -215,6 +229,26 @@ mod tests {
         );
         assert_eq!(insert.binds, ["1", "Ana"]);
         assert!(insert_row_sql(&OracleDialect, "HR", "EMP", &[]).is_none());
+    }
+
+    /// A SQL Server tab's new row names the tab's database, whatever
+    /// database the session is in.
+    #[test]
+    fn insert_names_the_database_of_the_tab() {
+        let fields = [("id".to_string(), "1".to_string())];
+        let mssql = crate::DbKind::Mssql.dialect();
+        assert_eq!(
+            insert_row_sql_in(mssql, Some("sales"), "dbo", "t", &fields)
+                .unwrap()
+                .sql,
+            "INSERT INTO [sales].[dbo].[t] ([id]) VALUES (:1)"
+        );
+        assert_eq!(
+            insert_row_sql_in(mssql, None, "dbo", "t", &fields)
+                .unwrap()
+                .sql,
+            "INSERT INTO [dbo].[t] ([id]) VALUES (:1)"
+        );
     }
 
     #[test]

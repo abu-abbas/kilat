@@ -134,6 +134,8 @@ pub enum Job {
     /// Data tab cell edits: one `UPDATE` per cell, in order, stopping at
     /// the first failure. Not committed.
     UpdateCells {
+        /// The database of the tab (SQL Server); `None` elsewhere.
+        database: Option<String>,
         owner: String,
         name: String,
         edits: Vec<CellUpdate>,
@@ -811,6 +813,7 @@ fn handle_job(job: Job, client: &mut Option<Box<dyn DbClient>>) -> Response {
             None => Response::Failed("not connected".to_string()),
         },
         Job::UpdateCells {
+            database,
             owner,
             name,
             edits,
@@ -849,7 +852,7 @@ fn handle_job(job: Job, client: &mut Option<Box<dyn DbClient>>) -> Response {
                     if error.is_some() {
                         break;
                     }
-                    match client.insert_grid_row(&owner, &name, &insert) {
+                    match client.insert_grid_row_in(database.as_deref(), &owner, &name, &insert) {
                         Ok(()) => done += 1,
                         Err(err) => error = Some(err.to_string()),
                     }
@@ -1284,6 +1287,16 @@ mod tests {
             self.note("ddl", database);
             self.inner.object_ddl_with(owner, name, kind, show_storage)
         }
+        fn insert_grid_row_in(
+            &mut self,
+            database: Option<&str>,
+            owner: &str,
+            table: &str,
+            fields: &[(String, String)],
+        ) -> Result<(), DbError> {
+            self.note("insert", database);
+            self.inner.insert_grid_row(owner, table, fields)
+        }
     }
 
     /// Every request a data tab makes for its table (page, count, structure,
@@ -1327,6 +1340,14 @@ mod tests {
                 kind: ObjectKind::Table,
                 show_storage: false,
             },
+            Job::UpdateCells {
+                database: db(),
+                owner: "HR".into(),
+                name: "DEPARTMENTS".into(),
+                edits: Vec::new(),
+                deletes: Vec::new(),
+                inserts: vec![vec![("DEPARTMENT_NAME".into(), "QA".into())]],
+            },
             // A tab of an engine without databases names none.
             Job::Describe {
                 database: None,
@@ -1345,6 +1366,7 @@ mod tests {
                 "describe:staging",
                 "indexes:staging",
                 "ddl:staging",
+                "insert:staging",
                 "describe:-"
             ]
         );

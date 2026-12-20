@@ -313,6 +313,25 @@ pub trait DbClient: Send {
         self.execute_binds(&query.sql, &query.binds).map(|_| ())
     }
 
+    /// Like [`DbClient::insert_grid_row`] for a table of `database`
+    /// (`None` = the session's own): the data tab's row goes to the
+    /// database the tab was opened in.
+    fn insert_grid_row_in(
+        &mut self,
+        database: Option<&str>,
+        owner: &str,
+        table: &str,
+        fields: &[(String, String)],
+    ) -> Result<(), DbError> {
+        let Some(database) = database.filter(|d| !d.is_empty()) else {
+            return self.insert_grid_row(owner, table, fields);
+        };
+        let query =
+            crate::edit::insert_row_sql_in(self.dialect(), Some(database), owner, table, fields)
+                .ok_or_else(|| DbError::new("Enter at least one column value"))?;
+        self.execute_binds(&query.sql, &query.binds).map(|_| ())
+    }
+
     fn commit(&mut self) -> Result<(), DbError>;
 
     fn rollback(&mut self) -> Result<(), DbError>;

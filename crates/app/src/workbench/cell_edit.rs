@@ -26,6 +26,20 @@ pub(super) struct CellEdit {
     pub(super) was_applied: bool,
 }
 
+/// What an edit box holds as a cell value (`None` = NULL). Oracle stores
+/// an empty string as NULL, so there an empty box is NULL. Other engines
+/// tell them apart: an empty box is an empty string, except on a cell that
+/// was NULL and stays untouched (Set NULL in the edit dialog makes NULL).
+fn typed_value(kind: DbKind, typed: String, was_null: bool) -> Option<String> {
+    if !typed.is_empty() {
+        Some(typed)
+    } else if kind == DbKind::Oracle || was_null {
+        None
+    } else {
+        Some(String::new())
+    }
+}
+
 impl CellEdit {
     fn mark(&self) -> CellMark {
         if self.applied {
@@ -129,11 +143,10 @@ impl Workbench {
             return;
         };
         let typed = editor.input.read(cx).value().to_string();
-        // Oracle stores an empty string as NULL, so an empty box is NULL.
-        let new = if null || typed.is_empty() {
+        let new = if null {
             None
         } else {
-            Some(typed)
+            typed_value(self.active_kind(), typed, editor.request.value.is_null())
         };
         self.stage_edit(editor.request, new, cx);
     }
@@ -287,6 +300,12 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Changes being applied: a new edit would race the answer.
+        if self.conn.busy {
+            self.conn.status = "An operation is already running.".to_string();
+            cx.notify();
+            return;
+        }
         if self.blocked_by_read_only("cannot edit cells", cx) {
             return;
         }
@@ -342,8 +361,7 @@ impl Workbench {
             cx.notify();
         });
         if save {
-            // Oracle stores an empty string as NULL, so an empty box is NULL.
-            let new = (!typed.is_empty()).then_some(typed);
+            let new = typed_value(self.active_kind(), typed, edit.request.value.is_null());
             self.stage_edit(edit.request.clone(), new, cx);
         }
         Some(edit.request)
@@ -492,7 +510,8 @@ impl Workbench {
         if !data.has_staged() {
             return;
         }
-        let (owner, name) = (data.owner.clone(), data.name.clone());
+        let (database, owner, name) =
+            (data.database.clone(), data.owner.clone(), data.name.clone());
         let updates: Vec<CellUpdate> = staged
             .iter()
             .map(|e| CellUpdate {
@@ -514,9 +533,13 @@ impl Workbench {
             // The statement shows its values; keep them out of errors.log.
             self.push_private_message(query.inlined());
         }
+        if let Some(data) = self.data_mut() {
+            data.sent_edits = updates.clone();
+        }
         self.conn.status = format!("Applying changes ({})…", updates.len());
         self.spawn_db(
             Job::UpdateCells {
+                database,
                 owner,
                 name,
                 edits: updates,
@@ -541,12 +564,29 @@ impl Workbench {
         };
         let mut changed_rows = false;
         if let Some(data) = self.tabs.get_mut(tab_ix).and_then(|t| t.data.as_mut()) {
-            let mut remaining = done;
-            for edit in data.edits.iter_mut().filter(|e| !e.applied).take(done) {
-                edit.applied = true;
-                edit.was_applied = false;
-                remaining -= 1;
+            // The worker ran the updates first, in the order sent, then the
+            // deletes, then the inserts; `done` counts them all.
+            let sent = std::mem::take(&mut data.sent_edits);
+            let updated = done.min(sent.len());
+            for update in &sent[..updated] {
+                let Some(edit) = data
+                    .edits
+                    .iter_mut()
+                    .find(|e| e.rowid == update.rowid && e.column == update.column)
+                else {
+                    continue;
+                };
+                if edit.new == update.value {
+                    edit.applied = true;
+                    edit.was_applied = false;
+                } else {
+                    // Edited again while Apply ran: the database holds the
+                    // value sent, the newer one is still to be applied.
+                    edit.applied = false;
+                    edit.was_applied = true;
+                }
             }
+            let remaining = done - updated;
             changed_rows = remaining > 0;
             let removed = remaining.min(data.deletes.len());
             data.deletes.drain(..removed);
@@ -701,8 +741,12 @@ impl Workbench {
                     .child(caption_text(format!("Current value: {old}"), theme))
                     .child(Input::new(&editor.input).w_full())
                     .child(caption_text(
-                        "Leave blank for NULL. Click Apply to send the change, then Commit to save it permanently."
-                            .to_string(),
+                        if self.active_kind() == DbKind::Oracle {
+                            "Leave blank for NULL. Click Apply to send the change, then Commit to save it permanently."
+                        } else {
+                            "A blank value is an empty string; use Set NULL for NULL. Click Apply to send the change, then Commit to save it permanently."
+                        }
+                        .to_string(),
                         theme,
                     )),
             )
@@ -752,5 +796,29 @@ impl Workbench {
             .occlude()
             .child(card)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_box_is_null_only_where_the_engine_says_so() {
+        let text = |s: &str| s.to_string();
+        // Oracle: '' is NULL.
+        assert_eq!(typed_value(DbKind::Oracle, text(""), false), None);
+        // Elsewhere clearing a value keeps an empty string...
+        for kind in [
+            DbKind::Postgres,
+            DbKind::Mysql,
+            DbKind::Mssql,
+            DbKind::Sqlite,
+        ] {
+            assert_eq!(typed_value(kind, text(""), false), Some(String::new()));
+            // ...and a NULL cell left empty stays NULL.
+            assert_eq!(typed_value(kind, text(""), true), None);
+            assert_eq!(typed_value(kind, text("x"), true), Some(text("x")));
+        }
     }
 }

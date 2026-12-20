@@ -71,3 +71,34 @@ fn commit_typed_in_the_editor_keeps_later_writes_pending() {
     db.execute("DROP TABLE dbo.kt_tx").unwrap();
     db.commit().unwrap();
 }
+
+/// A data tab's new row goes to the database the tab was opened in, not
+/// to the session's current one.
+#[test]
+fn grid_insert_goes_to_the_database_of_the_tab() {
+    let Some(mut db) = connect() else {
+        eprintln!("KILAT_TEST_MSSQL not set: skipped");
+        return;
+    };
+    let current = scalar(&mut db, "SELECT DB_NAME()");
+    assert_ne!(current, "tempdb");
+    db.execute("DROP TABLE IF EXISTS tempdb.dbo.kt_ins")
+        .unwrap();
+    db.execute("CREATE TABLE tempdb.dbo.kt_ins (id INT)")
+        .unwrap();
+    db.commit().unwrap();
+    db.insert_grid_row_in(
+        Some("tempdb"),
+        "dbo",
+        "kt_ins",
+        &[("id".to_string(), "7".to_string())],
+    )
+    .unwrap();
+    db.commit().unwrap();
+    assert_eq!(
+        scalar(&mut db, "SELECT COUNT(*) FROM tempdb.dbo.kt_ins"),
+        "1"
+    );
+    db.execute("DROP TABLE tempdb.dbo.kt_ins").unwrap();
+    db.commit().unwrap();
+}
