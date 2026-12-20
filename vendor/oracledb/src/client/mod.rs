@@ -682,7 +682,15 @@ impl Client {
                 if let Some((before, after)) =
                     redirect_data.split_once('\u{0}')
                 {
-                    address = parse_redirect_data(before)?;
+                    let redirected = parse_redirect_data(before)?;
+                    // Patched (gpui-like-toad): a redirect must not take a
+                    // TLS connection to plain TCP.
+                    if address.protocol().eq_ignore_ascii_case("tcps")
+                        && !redirected.protocol().eq_ignore_ascii_case("tcps")
+                    {
+                        return Err(Error::invalid_redirect(before));
+                    }
+                    address = redirected;
                     connect_data = after.to_string();
                     let new_stream =
                         TcpStream::connect((address.host(), address.port()))?;

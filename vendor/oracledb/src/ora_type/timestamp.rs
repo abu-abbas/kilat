@@ -269,6 +269,13 @@ impl fmt::Debug for OracleTimestamp {
 }
 
 impl FromBuf for OracleTimestamp {
+    // Patched (gpui-like-toad): 7 bytes (DATE) up to 13 (TIMESTAMP WITH TIME
+    // ZONE); hour, minute and second are stored plus one.
+    fn valid(buf: &[u8]) -> bool {
+        (7..=constants::ORA_TYPE_SIZE_TIMESTAMP_TZ).contains(&buf.len())
+            && buf[4..7].iter().all(|&b| b >= 1)
+    }
+
     fn from_buf(buf: &[u8]) -> Self {
         let mut nanoseconds: u32 = 0;
         if buf.len() >= constants::ORA_TYPE_SIZE_TIMESTAMP {

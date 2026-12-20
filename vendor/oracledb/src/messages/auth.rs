@@ -199,6 +199,22 @@ impl AuthMessage {
             return Err(bad("AUTH_SESSKEY has an unexpected length"));
         }
         let is_12c = self.verifier_type == constants::VERIFIER_TYPE_12C;
+        // The key halves are sliced at fixed offsets below: a short key
+        // that is still a multiple of 16 must not reach them.
+        let shortest = if self.verifier_type == constants::VERIFIER_TYPE_10G {
+            let both = self.session_data.contains_key("AUTH_PBKDF2_CSK_SALT")
+                && self.session_data.contains_key("AUTH_PBKDF2_SDER_COUNT");
+            if both { 16 } else { 32 }
+        } else if session_key.len() == 48 {
+            48
+        } else if is_12c {
+            32
+        } else {
+            24
+        };
+        if session_key.len() < shortest {
+            return Err(bad("AUTH_SESSKEY is too short"));
+        }
         if self.verifier_type != constants::VERIFIER_TYPE_10G {
             hex("AUTH_VFR_DATA")?;
         }
@@ -861,10 +877,37 @@ mod tests_server_params {
 
     #[test]
     fn ten_g_without_pbkdf2_is_fine() {
-        let m = msg(
-            constants::VERIFIER_TYPE_10G,
-            &[("AUTH_SESSKEY", "00112233445566778899AABBCCDDEEFF")],
-        );
+        let m = msg(constants::VERIFIER_TYPE_10G, &[("AUTH_SESSKEY", KEY64)]);
         assert!(m.validate_server_params().is_ok());
+    }
+
+    /// Patched (gpui-like-toad): a session key shorter than the offsets
+    /// the key derivation slices at is an error, not a panic.
+    #[test]
+    fn short_session_keys_are_refused() {
+        const KEY32: &str = "00112233445566778899AABBCCDDEEFF";
+        let ten_g =
+            msg(constants::VERIFIER_TYPE_10G, &[("AUTH_SESSKEY", KEY32)]);
+        assert!(ten_g.validate_server_params().is_err());
+        let ten_g_pbkdf2 = msg(
+            constants::VERIFIER_TYPE_10G,
+            &[
+                ("AUTH_SESSKEY", KEY32),
+                ("AUTH_PBKDF2_SDER_COUNT", "3"),
+                ("AUTH_PBKDF2_CSK_SALT", "AABBCCDD"),
+            ],
+        );
+        assert!(ten_g_pbkdf2.validate_server_params().is_ok());
+        let twelve_c = msg(
+            constants::VERIFIER_TYPE_12C,
+            &[
+                ("AUTH_SESSKEY", KEY32),
+                ("AUTH_VFR_DATA", "AABBCC"),
+                ("AUTH_PBKDF2_VGEN_COUNT", "4096"),
+                ("AUTH_PBKDF2_SDER_COUNT", "3"),
+                ("AUTH_PBKDF2_CSK_SALT", "AABBCCDD"),
+            ],
+        );
+        assert!(twelve_c.validate_server_params().is_err());
     }
 }

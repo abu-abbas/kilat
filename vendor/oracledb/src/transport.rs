@@ -251,13 +251,26 @@ impl Transport {
     /// Extracts a packet from the data that has been received from the
     /// database. If insufficient bytes have been read, None is returned which
     /// signals that the caller should wait for some more bytes to be received.
-    fn extract_packet(&mut self) -> Option<Packet> {
+    fn extract_packet(&mut self) -> Result<Option<Packet>, Error> {
+        // Patched (gpui-like-toad): the header (and a data packet's flags)
+        // must be readable, so a size from the server smaller than that is
+        // an error instead of a slice panic in `Packet::new`.
         if self.residual_bytes <= 4 {
-            return None;
+            return Ok(None);
         }
-        self.last_packet_bytes = self.get_packet_size();
+        let size = self.get_packet_size();
+        let min_size = if self.read_buf[4] == constants::PACKET_TYPE_DATA {
+            10
+        } else {
+            8
+        };
+        if size < min_size {
+            self.low_level_transport = None;
+            return Err(Error::unexpected_result());
+        }
+        self.last_packet_bytes = size;
         if self.residual_bytes < self.last_packet_bytes {
-            return None;
+            return Ok(None);
         }
         self.residual_bytes -= self.last_packet_bytes;
         let packet_buf = &self.read_buf[0..self.last_packet_bytes];
@@ -266,7 +279,7 @@ impl Transport {
             let header = self.get_op_header("Receiving packet");
             print_packet(&header, packet_buf);
         }
-        Some(Packet::new(packet_buf))
+        Ok(Some(Packet::new(packet_buf)))
     }
 
     /// Returns the op header used when displaying packet data.
@@ -405,7 +418,7 @@ impl Transport {
             self.last_packet_bytes = 0;
         }
         loop {
-            if let Some(packet) = self.extract_packet() {
+            if let Some(packet) = self.extract_packet()? {
                 return Ok(packet);
             }
             let num_bytes = self.read_packet()?;

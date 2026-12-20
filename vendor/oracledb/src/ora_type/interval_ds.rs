@@ -106,6 +106,11 @@ impl fmt::Debug for OracleIntervalDS {
 }
 
 impl FromBuf for OracleIntervalDS {
+    // Patched (gpui-like-toad): days, hours, minutes, seconds, nanoseconds.
+    fn valid(buf: &[u8]) -> bool {
+        buf.len() >= 11
+    }
+
     fn from_buf(buf: &[u8]) -> Self {
         let days = u32::from_be_bytes(buf[0..4].try_into().unwrap());
         let nanoseconds = u32::from_be_bytes(buf[7..11].try_into().unwrap());

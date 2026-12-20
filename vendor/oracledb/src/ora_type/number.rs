@@ -247,6 +247,29 @@ impl fmt::Display for OracleNumber {
 }
 
 impl FromBuf for OracleNumber {
+    // Patched (gpui-like-toad): an exponent byte and at most 20 base-100
+    // mantissa digits (positive numbers store each plus one, negative ones
+    // as 101 minus it, followed by 102), so the digits fit their array.
+    fn valid(buf: &[u8]) -> bool {
+        let Some((&exponent, mut mantissa)) = buf.split_first() else {
+            return false;
+        };
+        let positive = exponent & 0x80 != 0;
+        if !positive {
+            if let Some((&102, rest)) = mantissa.split_last() {
+                mantissa = rest;
+            }
+        }
+        mantissa.len() <= 20
+            && mantissa.iter().all(|&b| {
+                if positive {
+                    (1..=100).contains(&b)
+                } else {
+                    (2..=101).contains(&b)
+                }
+            })
+    }
+
     fn from_buf(buf: &[u8]) -> Self {
         // the first byte is the exponent; positive numbers have the highest
         // order bit set, whereas negative numbers have the highest order bit

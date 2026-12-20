@@ -399,19 +399,14 @@ impl DbHandle {
             let mut lost = None;
             while let Ok((job, confirmed, reply)) = rx.recv() {
                 EARLY_REPLY.with(|early| *early.borrow_mut() = Some(reply.clone()));
-                // A panic in one job must not kill the session: report it
-                // and keep the worker (and its connection) alive.
-                let response = catch_unwind(AssertUnwindSafe(|| {
-                    handle_live_job(
-                        job,
-                        confirmed,
-                        &mut client,
-                        &mut access,
-                        &mut last_activity,
-                        &mut lost,
-                    )
-                }))
-                .unwrap_or_else(|_| Response::Failed("internal error di DB worker".to_string()));
+                let response = run_job_catching(
+                    job,
+                    confirmed,
+                    &mut client,
+                    &mut access,
+                    &mut last_activity,
+                    &mut lost,
+                );
                 EARLY_REPLY.with(|early| *early.borrow_mut() = None);
                 let _ = reply.send(response);
             }
@@ -459,6 +454,36 @@ fn send_early(response: Response) {
 }
 
 const IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(45);
+
+/// Run one job. A panic in it must not kill the worker, but the
+/// connection it panicked in is closed: the driver may have stopped
+/// halfway through a server response, and the next job would read the
+/// rest of it as its own. The app then offers to reconnect.
+fn run_job_catching(
+    job: Job,
+    confirmed: bool,
+    client: &mut Option<Box<dyn DbClient>>,
+    access: &mut ConnectionAccess,
+    last_activity: &mut Instant,
+    lost: &mut Option<String>,
+) -> Response {
+    let response = catch_unwind(AssertUnwindSafe(|| {
+        handle_live_job(job, confirmed, client, access, last_activity, lost)
+    }));
+    response.unwrap_or_else(|_| {
+        if client.is_some() {
+            mark_connection_lost(
+                client,
+                lost,
+                "Internal error in the database driver; the session was closed to keep its \
+                 replies in order."
+                    .to_string(),
+            )
+        } else {
+            Response::Failed("Internal error in the database driver.".to_string())
+        }
+    })
+}
 
 fn handle_live_job(
     job: Job,
@@ -1494,6 +1519,77 @@ mod tests {
             &mut lost,
         );
         assert!(matches!(response, Response::ConnectionLost(_)));
+    }
+
+    /// A driver that panics halfway through a query.
+    struct Panicky(DemoClient);
+
+    impl DbClient for Panicky {
+        fn kind(&self) -> DbKind {
+            self.0.kind()
+        }
+        fn connect(&mut self, p: &ConnectionProfile, pw: &str) -> Result<DbInfo, DbError> {
+            self.0.connect(p, pw)
+        }
+        fn disconnect(&mut self) {
+            self.0.disconnect()
+        }
+        fn is_connected(&self) -> bool {
+            self.0.is_connected()
+        }
+        fn query(&mut self, _: &str, _: FetchLimits) -> Result<QueryResult, DbError> {
+            panic!("malformed reply")
+        }
+        fn execute(&mut self, sql: &str) -> Result<u64, DbError> {
+            self.0.execute(sql)
+        }
+        fn commit(&mut self) -> Result<(), DbError> {
+            self.0.commit()
+        }
+        fn rollback(&mut self) -> Result<(), DbError> {
+            self.0.rollback()
+        }
+        fn list_objects(&mut self, owner: &str) -> Result<Vec<SchemaObject>, DbError> {
+            self.0.list_objects(owner)
+        }
+        fn list_schemas(&mut self) -> Result<Vec<String>, DbError> {
+            self.0.list_schemas()
+        }
+        fn object_ddl(
+            &mut self,
+            owner: &str,
+            name: &str,
+            kind: &ObjectKind,
+        ) -> Result<String, DbError> {
+            self.0.object_ddl(owner, name, kind)
+        }
+        fn describe_table(&mut self, owner: &str, name: &str) -> Result<Vec<ColumnDef>, DbError> {
+            self.0.describe_table(owner, name)
+        }
+        fn explain_plan(&mut self, sql: &str) -> Result<Vec<String>, DbError> {
+            self.0.explain_plan(sql)
+        }
+    }
+
+    /// A panic in the driver closes its connection: the next job must not
+    /// read what is left of the reply it stopped in.
+    #[test]
+    fn a_driver_panic_closes_the_session() {
+        let mut client: Option<Box<dyn DbClient>> = Some(Box::new(Panicky(demo())));
+        let mut access = ConnectionAccess::default();
+        let mut activity = Instant::now();
+        let mut lost = None;
+        let mut run = |job, client: &mut Option<Box<dyn DbClient>>| {
+            run_job_catching(job, false, client, &mut access, &mut activity, &mut lost)
+        };
+        let query = || Job::Run {
+            sql: "select 1 from dual".into(),
+        };
+        let first = run(query(), &mut client);
+        assert!(matches!(first, Response::ConnectionLost(_)));
+        assert!(client.is_none());
+        let next = run(query(), &mut client);
+        assert!(matches!(next, Response::ConnectionLost(_)));
     }
 
     #[test]

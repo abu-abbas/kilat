@@ -115,7 +115,16 @@ struct OsonDecoder {
     tree_seg_pos: usize,
     field_id_length: usize,
     field_names: Vec<String>,
+    // Patched (gpui-like-toad): containers being decoded, so a deep or
+    // self-referencing image is an error instead of a stack overflow.
+    depth: usize,
 }
+
+/// Patched (gpui-like-toad): deepest nesting of arrays and objects decoded.
+/// Oracle allows JSON documents nested 1000 levels deep, but containers are
+/// decoded recursively on the caller's stack; this bound keeps that well
+/// inside a 2 MiB thread stack.
+const OSON_MAX_DEPTH: usize = 400;
 
 struct OsonDecoderFieldNamesSeg {
     num_fields: usize,
@@ -390,7 +399,13 @@ impl OsonDecoder {
                 _ => buf.read_u32be()? as usize,
             };
             field_ids_pos = buf.get_pos();
-            let name = self.field_names[field_id - 1].to_string();
+            // Patched (gpui-like-toad): field ids come from the image and
+            // start at 1; anything else is malformed, not an index panic.
+            let name = field_id
+                .checked_sub(1)
+                .and_then(|ix| self.field_names.get(ix))
+                .ok_or_else(Error::invalid_oson_encoded_bytes)?
+                .to_string();
             buf.set_pos(offsets_pos);
             let offset = get_offset(buf, node_type)?;
             offsets_pos = buf.get_pos();
@@ -408,10 +423,19 @@ impl OsonDecoder {
     ) -> Result<JsonValue, Error> {
         let node_type = buf.read_u8()?;
         if node_type & 0x80 != 0 {
-            if node_type & 0x40 == 0 {
-                return self.decode_object_node(buf, node_type);
+            // Patched (gpui-like-toad): bound the recursion (a container
+            // whose child offset points back at itself never ends).
+            if self.depth >= OSON_MAX_DEPTH {
+                return Err(Error::invalid_oson_encoded_bytes());
             }
-            return self.decode_array_node(buf, node_type);
+            self.depth += 1;
+            let value = if node_type & 0x40 == 0 {
+                self.decode_object_node(buf, node_type)
+            } else {
+                self.decode_array_node(buf, node_type)
+            };
+            self.depth -= 1;
+            return value;
         }
         match node_type {
             OSON_TYPE_NULL => Ok(JsonValue::Null),
@@ -530,6 +554,7 @@ impl OsonDecoder {
             relative_offsets: false,
             field_id_length: 0,
             field_names: Vec::new(),
+            depth: 0,
         }
     }
 }
@@ -995,4 +1020,68 @@ impl fmt::Debug for JsonValue {
 /// Encodes a JSON value into raw OSON bytes.
 pub(crate) fn encode_oson(value: &JsonValue) -> Vec<u8> {
     OsonEncoder::new().encode(value).get_buf().to_vec()
+}
+
+// Patched (gpui-like-toad): malformed images from the server are errors.
+#[cfg(test)]
+mod malformed_tests {
+    use super::*;
+    use crate::read_buffer::ReadBuffer;
+
+    /// Magic, version 1, no flags, no field names, tree and tiny node sizes.
+    fn header() -> Vec<u8> {
+        vec![0xff, 0x4a, 0x5a, 1, 0, 0, 0, 0, 0, 0, 0x10, 0, 0]
+    }
+
+    fn decode(tree: &[u8]) -> Result<JsonValue, Error> {
+        let mut image = header();
+        image.extend_from_slice(tree);
+        OsonDecoder::new().decode(&mut ReadBuffer::from_bytes(&image))
+    }
+
+    #[test]
+    fn a_self_referencing_array_is_an_error() {
+        // One child whose offset (0) is the array itself.
+        assert!(decode(&[0xC0, 0x01, 0x00, 0x00]).is_err());
+    }
+
+    #[test]
+    fn an_unknown_field_id_is_an_error() {
+        // An object with one field whose id is 0 (ids start at 1).
+        assert!(decode(&[0x80, 0x01, 0x00, 0x00, 0x06, 0x30]).is_err());
+    }
+
+    #[test]
+    fn deep_nesting_stops_before_the_stack_does() {
+        // Arrays nested deeper than the limit, each holding the next.
+        let mut tree = Vec::new();
+        for level in 0..(OSON_MAX_DEPTH + 10) {
+            let next = ((level + 1) * 4) as u16;
+            tree.extend_from_slice(&[0xC0, 0x01]);
+            tree.extend_from_slice(&next.to_be_bytes());
+        }
+        tree.push(0x30);
+        let run = std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || decode(&tree).is_err())
+            .unwrap();
+        assert!(run.join().unwrap());
+    }
+
+    #[test]
+    fn nesting_within_the_limit_still_decodes() {
+        let mut tree = Vec::new();
+        let levels = OSON_MAX_DEPTH - 1;
+        for level in 0..levels {
+            let next = ((level + 1) * 4) as u16;
+            tree.extend_from_slice(&[0xC0, 0x01]);
+            tree.extend_from_slice(&next.to_be_bytes());
+        }
+        tree.push(0x30);
+        let run = std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || decode(&tree).is_ok())
+            .unwrap();
+        assert!(run.join().unwrap());
+    }
 }
